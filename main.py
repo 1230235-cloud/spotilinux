@@ -103,12 +103,14 @@ from gdrive_sync import (
     fetch_google_user_profile,
     generate_recovery_key,
     hash_password,
+    is_admin_account,
     merge_account_records,
     normalize_track_key,
     sync_cloud_playlists_with_drive,
     upload_cloud_database,
     validate_recovery_key,
 )
+from admin_panel import AdminPanelDialog
 from generate_demos import ensure_demo_tracks
 from maomao_widget import MaomaoDancerWidget
 from metadata import SUPPORTED_EXTENSIONS, TrackMetadata, format_duration, clean_track_title
@@ -1801,6 +1803,20 @@ class YouTubeBatchDownloadDialog(QDialog):
         return self.chk_local.isChecked()
 
 
+class LibraryBootstrapWorker(QThread):
+    """Etapa 1 del arranque progresivo: hidrata pistas y playlists fuera del hilo principal."""
+
+    catalog_ready = pyqtSignal(dict)
+
+    def __init__(self, store: LibraryStore, parent=None) -> None:
+        super().__init__(parent)
+        self.store = store
+
+    def run(self) -> None:
+        snapshot = self.store.build_catalog_snapshot_offthread()
+        self.catalog_ready.emit(snapshot)
+
+
 class SpotiLinuxWindow(QMainWindow):
     HOME_PREVIEW_LIMIT = 4  # canciones visibles en la vista previa reducida del Inicio
 
@@ -1817,20 +1833,23 @@ class SpotiLinuxWindow(QMainWindow):
 
         self._pending_remote_session: Optional[dict] = None
         self._last_broadcast_session_time: float = 0.0
+        self._admin_panel_dialog: Optional[AdminPanelDialog] = None
 
-        # 1. Cargar biblioteca instantáneamente desde base de datos persistente (Arranque ultra rápido)
-        self.store = LibraryStore(self.base_dir)
+        # Etapa 0 (<150 ms): cargar solo estado mínimo (cuenta, volumen, EQ, config) sin bloquear la UI
+        self.store = LibraryStore(self.base_dir, defer_catalog_load=True)
 
-        # 2. Inicializar motor de audio y ecualizador
+        # Inicializar motor de audio y ecualizador (timers en reposo hasta reproducir)
         self.engine = AudioEngine(self.base_dir / "data" / "eq_cache")
         self.engine.shuffle = self.store.shuffle
         self.engine.repeat_mode = self.store.repeat_mode
         self.engine.set_volume(self.store.volume)
         self.engine.eq_enabled = self.store.eq_enabled
         self.engine.eq_gains = list(self.store.eq_gains)
+        self.engine.audio_route_paused.connect(self._on_audio_route_paused)
 
         self._retired_workers: list = []
         self._git_update_worker = None
+        self._bootstrap_worker: Optional[LibraryBootstrapWorker] = None
 
         # Servicio desacoplado para operaciones en la nube (Propuesta 1)
         self.cloud_service = CloudSyncManager(
@@ -1862,7 +1881,7 @@ class SpotiLinuxWindow(QMainWindow):
             lambda err: self._on_cloud_sync_failed(err, notify=getattr(self, "_cloud_sync_notify", False))
         )
 
-        # Cola de descargas persistente no bloqueante (Fase 3 & 4)
+        # Cola de descargas persistente no bloqueante (arranque diferido en Etapa 2)
         self.download_queue = DownloadQueue(self.base_dir / "data" / "download_queue.sqlite")
         self.queue_signals = QueueSignals()
         self.queue_runner = QueueRunner(
@@ -1878,8 +1897,6 @@ class SpotiLinuxWindow(QMainWindow):
         self.queue_signals.summary_changed.connect(self._update_download_badge)
         self.queue_signals.item_completed_for_playlist.connect(self._on_queue_item_completed)
         self.queue_signals.playlist_enqueued.connect(self._on_playlist_enqueued_from_panel)
-        self._reconcile_completed_queue_playlists()
-        self.queue_runner.start()
 
         # Estado de navegación actual
         self.current_view: str = "home"  # "home" | "library" | "gdrive" | "liked" | "recent" | "playlist:<id>"
@@ -1891,25 +1908,21 @@ class SpotiLinuxWindow(QMainWindow):
         self._pre_mute_volume: int = self.store.volume
 
         # Vista previa reducible de la playlist seleccionada en Inicio
-        first_pid = next(iter(self.store.playlists), None)
-        self.home_preview_key: str = f"playlist:{first_pid}" if first_pid else "liked"
+        self.home_preview_key: str = "liked"
         self.home_preview_collapsed: bool = False
         self.home_preview_expanded: bool = False
 
         self._build_ui()
         self._connect_signals()
         self._setup_shortcuts()
+        self._update_admin_ui_visibility()
 
-        # Cargar vista inicial y preparar primera canción (cola = playlist seleccionada, no toda la biblioteca)
+        # Etapa 0 visual: mostrar esqueleto de Inicio al instante
         self.switch_view("home")
         self._update_shuffle_ui()
         self._update_download_badge()
-        _pl_name, initial_ctx = self._get_home_preview_tracks(self.home_preview_key)
-        if not initial_ctx:
-            initial_ctx = list(self.displayed_tracks)
-        if initial_ctx:
-            self.engine.context_tracks = list(initial_ctx)
-            self._update_now_playing_ui(initial_ctx[0])
+        if hasattr(self, "hero_banner"):
+            self.hero_banner.lbl_subtitle.setText("⚡ Cargando tu biblioteca progresivamente en segundo plano...")
 
         self.remote_session_detected.connect(self._on_remote_session_detected)
         self.remote_session_dismissed.connect(lambda: self.cross_device_banner.hide() if hasattr(self, "cross_device_banner") else None)
@@ -1919,11 +1932,57 @@ class SpotiLinuxWindow(QMainWindow):
         self._cross_device_poll_timer.timeout.connect(self._check_remote_playback_session)
         self._cross_device_poll_timer.start()
 
-        # Solicitar acceso a Google Drive o rastreo automático desde el inicio
-        QTimer.singleShot(450, self._check_first_run_welcome)
-        QTimer.singleShot(1200, self._deferred_background_scan)
-        QTimer.singleShot(2200, self._check_remote_playback_session)
-        QTimer.singleShot(2500, self._check_github_updates)
+        # Etapa 1 (inmediatamente tras pintar ventana): hidratar catálogo completo en hilo de fondo
+        QTimer.singleShot(15, self._start_progressive_bootstrap)
+        # Etapa 2 (diferida): bienvenida, cola de descargas, escaneo local, sesión remota y updates
+        QTimer.singleShot(650, self._check_first_run_welcome)
+        QTimer.singleShot(1100, self._deferred_queue_bootstrap)
+        QTimer.singleShot(1800, self._deferred_background_scan)
+        QTimer.singleShot(2600, self._check_remote_playback_session)
+        QTimer.singleShot(3200, self._check_github_updates)
+
+    def _start_progressive_bootstrap(self) -> None:
+        self._bootstrap_worker = LibraryBootstrapWorker(self.store, self)
+        self._bootstrap_worker.catalog_ready.connect(self._on_catalog_bootstrap_ready)
+        self._bootstrap_worker.start()
+
+    def _on_catalog_bootstrap_ready(self, snapshot: dict) -> None:
+        self.store.apply_catalog_snapshot(snapshot)
+        first_pid = next(iter(self.store.playlists), None)
+        if first_pid:
+            self.home_preview_key = f"playlist:{first_pid}"
+        self._refresh_playlist_sidebar()
+        self._rebuild_playlists_menu_bar()
+        self.switch_view(self.current_view)
+        _pl_name, initial_ctx = self._get_home_preview_tracks(self.home_preview_key)
+        if not initial_ctx:
+            initial_ctx = list(self.displayed_tracks)
+        if initial_ctx and not self.engine.current_track:
+            self.engine.context_tracks = list(initial_ctx)
+            self._update_now_playing_ui(initial_ctx[0])
+        self._update_admin_ui_visibility()
+
+    def _deferred_queue_bootstrap(self) -> None:
+        """Etapa 2: reconciliación de cola, deduplicación y arranque del runner sin frenar el inicio."""
+        try:
+            if self.store._catalog_loaded:
+                self._reconcile_completed_queue_playlists()
+                self._refresh_playlist_sidebar()
+        except Exception:
+            pass
+        try:
+            self.queue_runner.start()
+            self._update_download_badge()
+        except Exception:
+            pass
+
+    def _on_audio_route_paused(self, reason: str) -> None:
+        """Notifica visualmente cuando el audio se pausó al desconectar Bluetooth o cable auxiliar."""
+        try:
+            if hasattr(self, "hero_banner") and hasattr(self.hero_banner, "lbl_subtitle"):
+                self.hero_banner.lbl_subtitle.setText(f"🎧 Audio pausado automáticamente ({reason})")
+        except Exception:
+            pass
 
     def _deferred_background_scan(self) -> None:
         """Escanea carpetas locales en segundo plano para no demorar el arranque inicial."""
@@ -2201,7 +2260,17 @@ class SpotiLinuxWindow(QMainWindow):
         self.btn_nav_recent.setIconSize(QSize(18, 18))
         self.btn_nav_recent.setCursor(Qt.CursorShape.PointingHandCursor)
 
-        for b in (self.btn_nav_home, self.btn_nav_library, self.btn_nav_playlists, self.btn_nav_gdrive, self.btn_nav_liked, self.btn_nav_recent):
+        self.btn_nav_admin = QPushButton("  🛡️ Panel Admin")
+        self.btn_nav_admin.setObjectName("NavButton")
+        self.btn_nav_admin.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_nav_admin.setStyleSheet(
+            "QPushButton { color: #1ED760; font-weight: 700; text-align: left; padding: 8px 12px; border-radius: 6px; }"
+            "QPushButton:hover { background-color: #1E3A2F; color: #FFFFFF; }"
+        )
+        self.btn_nav_admin.clicked.connect(self.open_admin_panel)
+        self.btn_nav_admin.setVisible(False)
+
+        for b in (self.btn_nav_home, self.btn_nav_library, self.btn_nav_playlists, self.btn_nav_gdrive, self.btn_nav_liked, self.btn_nav_recent, self.btn_nav_admin):
             nav_lay.addWidget(b)
 
         left_col.addWidget(nav_card)
@@ -2880,7 +2949,11 @@ class SpotiLinuxWindow(QMainWindow):
         cov = t.cover_path if t else None
         fpath = t.filepath if t else ""
         self.vinyl_overlay.setGeometry(self.rect())
-        self.vinyl_overlay.update_state(title, artist, cov, fpath, self.engine.is_playing())
+        self.vinyl_overlay.update_state(
+            title, artist, cov, fpath, self.engine.is_playing(),
+            track_id=(t.id if t else ""),
+            track_video_map=self.store.track_video_map,
+        )
         self.vinyl_overlay.setVisible(True)
         self.vinyl_overlay.raise_()
         self.vinyl_overlay.setFocus()
@@ -2930,28 +3003,55 @@ class SpotiLinuxWindow(QMainWindow):
         else:
             menu.exec(QCursor.pos())
 
+    def _update_admin_ui_visibility(self) -> None:
+        is_adm = is_admin_account(self.store.user_account)
+        if hasattr(self, "btn_nav_admin"):
+            self.btn_nav_admin.setVisible(is_adm)
+
+    def open_admin_panel(self) -> None:
+        if not is_admin_account(self.store.user_account):
+            QMessageBox.warning(self, "Acceso Restringido", "Esta vista es exclusiva para cuentas de Administrador.")
+            return
+        if self._admin_panel_dialog is None or not self._admin_panel_dialog.isVisible():
+            self._admin_panel_dialog = AdminPanelDialog(self.store, self)
+            self._admin_panel_dialog.data_mutated.connect(self._on_admin_data_mutated)
+        self._admin_panel_dialog.show()
+        self._admin_panel_dialog.raise_()
+        self._admin_panel_dialog.activateWindow()
+
+    def _on_admin_data_mutated(self) -> None:
+        self._refresh_playlist_sidebar()
+        self._rebuild_playlists_menu_bar()
+        self.switch_view(self.current_view)
+
     def open_account_dialog(self) -> None:
         dlg = AccountDialog(self, self.store)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             if dlg.logged_out:
+                self._update_admin_ui_visibility()
                 self.switch_view(self.current_view)
                 QMessageBox.information(self, "Sesión cerrada", "Se cerró la sesión de tu cuenta MaoMusic.")
                 return
             acc = dlg.authenticated_account
             if acc:
+                is_adm = is_admin_account(acc)
                 self.store.user_account = {
                     "username": acc.get("username", ""),
                     "email": acc.get("email", ""),
                     "password_hash": acc.get("password_hash", ""),
+                    "role": "admin" if is_adm else str(acc.get("role") or "user"),
+                    "is_admin": is_adm,
                 }
                 pl_count, drive_count = self.store.apply_account_record(acc)
                 self._sync_playlists_to_cloud(notify=False)
                 self._refresh_playlist_sidebar()
+                self._update_admin_ui_visibility()
                 self.switch_view(self.current_view)
+                role_line = "\n• Privilegios: 🛡️ ADMINISTRADOR" if is_adm else ""
                 QMessageBox.information(
                     self,
                     "👤 Cuenta MaoMusic Vinculada",
-                    f"✔ Cuenta activa: {self.store.user_account.get('username')} ({self.store.user_account.get('email')})\n\n"
+                    f"✔ Cuenta activa: {self.store.user_account.get('username')} ({self.store.user_account.get('email')}){role_line}\n\n"
                     f"• Playlists vinculadas: {len(self.store.playlists)} ({pl_count} sincronizadas)\n"
                     f"• Nuevas canciones de Drive restauradas: {drive_count}\n"
                     f"• Base de datos en Drive: {DEFAULT_ROOT_DRIVE_FOLDER_ID} ({CLOUD_DB_FILENAME})",
@@ -4588,6 +4688,16 @@ class SpotiLinuxWindow(QMainWindow):
 
     def _on_cloud_sync_success(self, merged: dict, notify: bool = False) -> None:
         changed = False
+        if isinstance(merged.get("track_video_map"), dict):
+            self.store.track_video_map.update(merged["track_video_map"])
+            changed = True
+        if isinstance(merged.get("deleted_gdrive_ids"), list):
+            for did in merged["deleted_gdrive_ids"]:
+                if did and did not in self.store.deleted_gdrive_ids:
+                    self.store.deleted_gdrive_ids.append(did)
+                    self.store.tracks.pop(did, None)
+                    self.store.tracks.pop(f"gd_{did}", None)
+                    changed = True
         # Restaurar canciones de Drive que vengan en la cuenta o en el archivo sincronizado
         acc_block = merged.get("account") if isinstance(merged.get("account"), dict) else {}
         if acc_block or merged.get("drive_tracks") or merged.get("playlists"):
@@ -4974,6 +5084,8 @@ class SpotiLinuxWindow(QMainWindow):
                 cover_path=track.cover_path,
                 track_filepath=track.filepath,
                 is_playing=self.engine.is_playing(),
+                track_id=track.id,
+                track_video_map=self.store.track_video_map,
             )
 
     def _update_like_button_ui(self, track_id: str) -> None:
@@ -4995,7 +5107,11 @@ class SpotiLinuxWindow(QMainWindow):
             artist = t.artist if t else "Tocadiscos OLED"
             cov = t.cover_path if t else None
             fpath = t.filepath if t else ""
-            self.vinyl_overlay.update_state(title, artist, cov, fpath, is_playing)
+            self.vinyl_overlay.update_state(
+                title, artist, cov, fpath, is_playing,
+                track_id=(t.id if t else ""),
+                track_video_map=self.store.track_video_map,
+            )
         self._broadcast_playback_session(force=True)
 
     def _on_engine_position_changed(self, pos_ms: int, dur_ms: int) -> None:
@@ -5370,6 +5486,10 @@ class SpotiLinuxWindow(QMainWindow):
             self.queue_runner.stop()
             if self.download_queue_panel:
                 self.download_queue_panel.close()
+        if self._admin_panel_dialog:
+            self._admin_panel_dialog.close()
+        if hasattr(self, "engine"):
+            self.engine.stop_monitors()
         self._stop_all_workers()
         event.accept()
 

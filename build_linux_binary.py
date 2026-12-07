@@ -16,6 +16,7 @@ DIST_DIR = BASE_DIR / "dist"
 
 MODULES = [
     "main.py",
+    "admin_panel.py",
     "app_version.py",
     "binaries.py",
     "cloud_service.py",

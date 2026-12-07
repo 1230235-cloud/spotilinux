@@ -79,7 +79,7 @@ def extract_gd_id_from_filename(filename: str) -> str:
 
 
 class LibraryStore:
-    def __init__(self, base_dir: Path) -> None:
+    def __init__(self, base_dir: Path, defer_catalog_load: bool = False) -> None:
         self.base_dir = base_dir
         self.data_dir = base_dir / "data"
         self.covers_dir = self.data_dir / "covers_cache"
@@ -103,10 +103,13 @@ class LibraryStore:
         self.gdrive_config = GoogleDriveConfig()
         self.welcome_shown: bool = False
         self.google_user: dict = {}
-        # Cuenta SpotiLinux vinculada a Drive (username, email, password_hash)
+        # Cuenta SpotiLinux vinculada a Drive (username, email, password_hash, role)
         self.user_account: dict = {}
         self.hidden_track_ids: list[str] = []
+        self.track_video_map: dict[str, dict] = {}
         self.device_id: str = f"sp_desktop_{uuid.uuid4().hex[:12]}"
+        self._catalog_loaded: bool = False
+        self._sqlite_initialized: bool = False
 
         # Estado del reproductor y ecualizador
         self.volume: int = 80
@@ -117,8 +120,11 @@ class LibraryStore:
         self.eq_gains: list[float] = [0.0, 0.0, 0.0, 0.0, 0.0]  # 60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz
         self.visualizer_mode: str = "bars"  # "bars" | "wave" | "radial"
 
-        self._init_sqlite()
-        self.load()
+        if defer_catalog_load:
+            self.load_minimal()
+        else:
+            self._init_sqlite()
+            self.load()
 
     @contextlib.contextmanager
     def _sqlite_conn(self):
@@ -131,6 +137,8 @@ class LibraryStore:
 
     def _init_sqlite(self) -> None:
         """Inicializa el esquema SQLite para almacenamiento ACID indexado."""
+        if self._sqlite_initialized:
+            return
         try:
             with self._sqlite_conn() as conn:
                 conn.execute("PRAGMA journal_mode = WAL")
@@ -167,15 +175,17 @@ class LibraryStore:
                         value TEXT
                     )
                 """)
+            self._sqlite_initialized = True
         except Exception:
             pass
 
     def _sync_to_sqlite(self) -> None:
-        """Sincroniza el estado actual en memoria hacia SQLite de forma segura."""
+        """Sincroniza el estado actual en memoria hacia SQLite de forma incremental."""
         try:
+            self._init_sqlite()
             with self._sqlite_conn() as conn:
-                # Actualizar pistas
                 now = time.time()
+                liked_set = set(self.liked_ids)
                 track_rows = [
                     (
                         t.id,
@@ -188,20 +198,24 @@ class LibraryStore:
                         float(t.duration),
                         t.cover_path,
                         json.dumps(t.dominant_color),
-                        1 if t.id in self.liked_ids else 0,
+                        1 if t.id in liked_set else 0,
                         now,
                     )
                     for t in self.tracks.values()
                 ]
-                conn.execute("DELETE FROM tracks")
-                conn.executemany("""
-                    INSERT OR REPLACE INTO tracks (
-                        id, filepath, title, artist, album, genre, year,
-                        duration, cover_path, dominant_color, is_liked, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, track_rows)
+                existing_tids = {row[0] for row in conn.execute("SELECT id FROM tracks")}
+                current_tids = set(self.tracks.keys())
+                removed_tids = existing_tids - current_tids
+                if removed_tids:
+                    conn.executemany("DELETE FROM tracks WHERE id = ?", [(tid,) for tid in removed_tids])
+                if track_rows:
+                    conn.executemany("""
+                        INSERT OR REPLACE INTO tracks (
+                            id, filepath, title, artist, album, genre, year,
+                            duration, cover_path, dominant_color, is_liked, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, track_rows)
 
-                # Actualizar playlists
                 pl_rows = [
                     (
                         pl.id,
@@ -212,13 +226,16 @@ class LibraryStore:
                     )
                     for pl in self.playlists.values()
                 ]
-                conn.execute("DELETE FROM playlists")
-                conn.executemany("""
-                    INSERT OR REPLACE INTO playlists (id, name, description, track_ids, created_at)
-                    VALUES (?, ?, ?, ?, ?)
-                """, pl_rows)
+                existing_pids = {row[0] for row in conn.execute("SELECT id FROM playlists")}
+                removed_pids = existing_pids - set(self.playlists.keys())
+                if removed_pids:
+                    conn.executemany("DELETE FROM playlists WHERE id = ?", [(pid,) for pid in removed_pids])
+                if pl_rows:
+                    conn.executemany("""
+                        INSERT OR REPLACE INTO playlists (id, name, description, track_ids, created_at)
+                        VALUES (?, ?, ?, ?, ?)
+                    """, pl_rows)
 
-                # Guardar configuraciones y listas de IDs
                 state_items = [
                     ("liked_ids", json.dumps(self.liked_ids)),
                     ("recent_ids", json.dumps(self.recent_ids[:30])),
@@ -226,6 +243,7 @@ class LibraryStore:
                     ("gdrive_config", json.dumps(self.gdrive_config.to_dict())),
                     ("user_account", json.dumps(self.user_account)),
                     ("hidden_track_ids", json.dumps(self.hidden_track_ids)),
+                    ("track_video_map", json.dumps(self.track_video_map)),
                     ("device_id", self.device_id),
                     ("player_state", json.dumps({
                         "volume": self.volume,
@@ -241,14 +259,107 @@ class LibraryStore:
         except Exception:
             pass
 
+    def _apply_lightweight_fields(self, raw: dict) -> None:
+        self.deleted_gdrive_ids = list(raw.get("deleted_gdrive_ids", []))
+        self.watched_folders = list(raw.get("watched_folders", []))
+        if str(self.music_library_dir.resolve()) not in self.watched_folders:
+            self.watched_folders.append(str(self.music_library_dir.resolve()))
+        self.gdrive_config = GoogleDriveConfig.from_dict(raw.get("gdrive_config", {}))
+        if not self.gdrive_config.folder_id:
+            self.gdrive_config.folder_id = DEFAULT_ROOT_DRIVE_FOLDER_ID
+        self.welcome_shown = bool(raw.get("welcome_shown", False))
+        self.google_user = dict(raw.get("google_user", {}))
+        self.user_account = dict(raw.get("user_account", {}))
+        self.hidden_track_ids = list(raw.get("hidden_track_ids", []))
+        raw_vmap = raw.get("track_video_map", {})
+        if isinstance(raw_vmap, dict):
+            self.track_video_map = dict(raw_vmap)
+        self.device_id = str(raw.get("device_id") or "")
+        if not self.device_id:
+            self.device_id = f"sp_desktop_{uuid.uuid4().hex[:12]}"
+        self.volume = int(raw.get("volume", 80))
+        self.shuffle = bool(raw.get("shuffle", False))
+        self.repeat_mode = str(raw.get("repeat_mode", "off"))
+        self.eq_enabled = bool(raw.get("eq_enabled", True))
+        self.eq_preset = str(raw.get("eq_preset", "Plano"))
+        gains = raw.get("eq_gains", [0.0, 0.0, 0.0, 0.0, 0.0])
+        if len(gains) == 5:
+            self.eq_gains = [float(g) for g in gains]
+        self.visualizer_mode = str(raw.get("visualizer_mode", "bars"))
+
+    def load_minimal(self) -> None:
+        """Etapa 0: Carga ultra-rápida solo de estado del reproductor, cuenta y configuración sin stat() masivo."""
+        if not self.db_path.exists():
+            self._init_default_folders()
+            return
+        try:
+            raw = json.loads(self.db_path.read_text(encoding="utf-8"))
+            self._apply_lightweight_fields(raw)
+        except Exception:
+            self._init_default_folders()
+
+    def build_catalog_snapshot_offthread(self) -> dict:
+        """Etapa 1 (ejecutable en hilo de fondo): parsea pistas/playlists y verifica rutas sin tocar la UI."""
+        if not self.db_path.exists():
+            return {"tracks": {}, "playlists": {}, "liked_ids": [], "recent_ids": []}
+        try:
+            raw = json.loads(self.db_path.read_text(encoding="utf-8"))
+        except Exception:
+            return {"tracks": {}, "playlists": {}, "liked_ids": [], "recent_ids": []}
+
+        deleted_set = set(raw.get("deleted_gdrive_ids", []))
+        tracks: dict[str, TrackMetadata] = {}
+        for tid, tdata in raw.get("tracks", {}).items():
+            raw_fid = tid[3:] if tid.startswith("gd_") else ""
+            if tid in deleted_set or (raw_fid and raw_fid in deleted_set):
+                continue
+            fp = str(tdata.get("filepath", ""))
+            if fp.startswith("gdrive://") or fp.startswith("cloud://pending") or Path(fp).exists():
+                tracks[tid] = TrackMetadata.from_dict(tdata)
+
+        liked_ids = [tid for tid in raw.get("liked_ids", []) if tid in tracks]
+        playlists: dict[str, Playlist] = {}
+        for pid, pdata in raw.get("playlists", {}).items():
+            pl = Playlist.from_dict(pdata)
+            desc_low = str(pl.description or "").lower()
+            if "cola de descargas" in desc_low or "en la nube" in desc_low:
+                pl.is_cloud = True
+            pl.track_ids = [tid for tid in pl.track_ids if tid in tracks]
+            playlists[pid] = pl
+
+        recent_ids = [tid for tid in raw.get("recent_ids", []) if tid in tracks][:30]
+        return {
+            "tracks": tracks,
+            "playlists": playlists,
+            "liked_ids": liked_ids,
+            "recent_ids": recent_ids,
+            "track_video_map": dict(raw.get("track_video_map", {})) if isinstance(raw.get("track_video_map"), dict) else {},
+        }
+
+    def apply_catalog_snapshot(self, snapshot: dict) -> None:
+        """Aplica el catálogo hidratado en segundo plano sobre el hilo principal."""
+        self.tracks = dict(snapshot.get("tracks", {}))
+        self.playlists = dict(snapshot.get("playlists", {}))
+        self.liked_ids = list(snapshot.get("liked_ids", []))
+        self.recent_ids = list(snapshot.get("recent_ids", []))
+        if snapshot.get("track_video_map"):
+            self.track_video_map.update(snapshot["track_video_map"])
+        self._catalog_loaded = True
+
     def load(self) -> None:
         if not self.db_path.exists():
             self._init_default_folders()
+            self._catalog_loaded = True
             return
 
         try:
             raw = json.loads(self.db_path.read_text(encoding="utf-8"))
+            self._apply_lightweight_fields(raw)
+            deleted_set = set(self.deleted_gdrive_ids)
             for tid, tdata in raw.get("tracks", {}).items():
+                raw_fid = tid[3:] if tid.startswith("gd_") else ""
+                if tid in deleted_set or (raw_fid and raw_fid in deleted_set):
+                    continue
                 fp = str(tdata.get("filepath", ""))
                 if fp.startswith("gdrive://") or fp.startswith("cloud://pending") or Path(fp).exists():
                     self.tracks[tid] = TrackMetadata.from_dict(tdata)
@@ -263,32 +374,11 @@ class LibraryStore:
                 self.playlists[pid] = pl
 
             self.recent_ids = [tid for tid in raw.get("recent_ids", []) if tid in self.tracks][:30]
-            self.deleted_gdrive_ids = list(raw.get("deleted_gdrive_ids", []))
-            self.watched_folders = list(raw.get("watched_folders", []))
-            if str(self.music_library_dir.resolve()) not in self.watched_folders:
-                self.watched_folders.append(str(self.music_library_dir.resolve()))
-            self.gdrive_config = GoogleDriveConfig.from_dict(raw.get("gdrive_config", {}))
-            if not self.gdrive_config.folder_id:
-                self.gdrive_config.folder_id = DEFAULT_ROOT_DRIVE_FOLDER_ID
-            self.welcome_shown = bool(raw.get("welcome_shown", False))
-            self.google_user = dict(raw.get("google_user", {}))
-            self.user_account = dict(raw.get("user_account", {}))
-            self.hidden_track_ids = list(raw.get("hidden_track_ids", []))
-            self.device_id = str(raw.get("device_id") or "")
-            if not self.device_id:
-                self.device_id = f"sp_desktop_{uuid.uuid4().hex[:12]}"
-            self.volume = int(raw.get("volume", 80))
-            self.shuffle = bool(raw.get("shuffle", False))
-            self.repeat_mode = str(raw.get("repeat_mode", "off"))
-            self.eq_enabled = bool(raw.get("eq_enabled", True))
-            self.eq_preset = str(raw.get("eq_preset", "Plano"))
-            gains = raw.get("eq_gains", [0.0, 0.0, 0.0, 0.0, 0.0])
-            if len(gains) == 5:
-                self.eq_gains = [float(g) for g in gains]
-            self.visualizer_mode = str(raw.get("visualizer_mode", "bars"))
             self.deduplicate_library()
+            self._catalog_loaded = True
         except Exception:
             self._init_default_folders()
+            self._catalog_loaded = True
 
     def _init_default_folders(self) -> None:
         demo_dir = self.base_dir / "demo_tracks"
@@ -315,6 +405,7 @@ class LibraryStore:
             "google_user": self.google_user,
             "user_account": self.user_account,
             "hidden_track_ids": self.hidden_track_ids,
+            "track_video_map": self.track_video_map,
             "device_id": self.device_id,
             "volume": self.volume,
             "shuffle": self.shuffle,

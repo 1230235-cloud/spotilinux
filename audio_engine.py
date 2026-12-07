@@ -8,6 +8,7 @@ ecualizador paramétrico de 5 bandas y gestión de cola / Shuffle / Repeat.
 import hashlib
 import os
 import random
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -18,7 +19,7 @@ if "QT_AUDIO_BACKEND" not in os.environ:
 
 import numpy as np
 from PyQt6.QtCore import QObject, QThread, QTimer, QUrl, pyqtSignal
-from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PyQt6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer
 
 from metadata import TrackMetadata
 from rhythm import SpectrumAnalyzer, analyze_rhythm, beat_position
@@ -162,6 +163,116 @@ class EQRenderWorker(QThread):
             pass
 
 
+def _is_external_or_headphone_desc(desc: str) -> bool:
+    low = (desc or "").lower()
+    keywords = (
+        "bluetooth", "bluez", "headphone", "headset", "earbud", "airpod",
+        "buds", "auricular", "audifono", "audífono", "handsfree", "a2dp",
+        "usb", "aux", "lineout", "line-out", "jack",
+    )
+    return any(k in low for k in keywords)
+
+
+def _is_speaker_desc(desc: str) -> bool:
+    low = (desc or "").lower()
+    keywords = ("speaker", "altavoz", "bocina", "built-in", "internal", "analog-output-speaker")
+    return any(k in low for k in keywords)
+
+
+class LinuxAudioPortMonitor(QThread):
+    """Monitorea eventos de PulseAudio/PipeWire vía `pactl subscribe` para detectar desconexión de jack 3.5mm o BT."""
+
+    route_lost = pyqtSignal(str)
+
+    def __init__(self, parent: Optional[QObject] = None) -> None:
+        super().__init__(parent)
+        self._stop_flag = False
+        self._proc: Optional[subprocess.Popen] = None
+        self._last_port: str = ""
+        self._last_default_sink: str = ""
+
+    def stop(self) -> None:
+        self._stop_flag = True
+        proc = self._proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _query_default_sink_and_port(pactl_bin: str) -> tuple[str, str]:
+        try:
+            default_sink = subprocess.check_output(
+                [pactl_bin, "get-default-sink"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=2,
+            ).strip()
+        except Exception:
+            default_sink = ""
+        active_port = ""
+        try:
+            out = subprocess.check_output(
+                [pactl_bin, "list", "sinks"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=3,
+            )
+            in_target = not default_sink
+            for line in out.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("Name:"):
+                    sink_name = stripped.split(":", 1)[1].strip()
+                    in_target = (not default_sink) or (sink_name == default_sink)
+                elif in_target and stripped.startswith("Active Port:"):
+                    active_port = stripped.split(":", 1)[1].strip()
+                    break
+        except Exception:
+            pass
+        return default_sink, active_port
+
+    def run(self) -> None:
+        pactl_bin = shutil.which("pactl")
+        if not pactl_bin:
+            return
+        self._last_default_sink, self._last_port = self._query_default_sink_and_port(pactl_bin)
+        try:
+            self._proc = subprocess.Popen(
+                [pactl_bin, "subscribe"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                bufsize=1,
+            )
+            assert self._proc.stdout is not None
+            for line in self._proc.stdout:
+                if self._stop_flag:
+                    break
+                low = line.lower()
+                if "on sink" not in low and "on card" not in low and "on server" not in low:
+                    continue
+                if "remove" not in low and "change" not in low:
+                    continue
+                new_sink, new_port = self._query_default_sink_and_port(pactl_bin)
+                prev_sink, prev_port = self._last_default_sink, self._last_port
+                self._last_default_sink, self._last_port = new_sink, new_port
+
+                # 1. Cambio de puerto analógico: audífonos/aux -> altavoz interno
+                if prev_port and new_port and prev_port != new_port:
+                    if _is_external_or_headphone_desc(prev_port) and _is_speaker_desc(new_port):
+                        self.route_lost.emit("Audífonos / Auxiliar desconectado")
+                        continue
+                # 2. Cambio de sink por defecto: Bluetooth/USB/audífonos -> altavoz interno
+                if prev_sink and new_sink and prev_sink != new_sink:
+                    if _is_external_or_headphone_desc(prev_sink) and not _is_external_or_headphone_desc(new_sink):
+                        self.route_lost.emit("Dispositivo Bluetooth / externo desconectado")
+        except Exception:
+            pass
+        finally:
+            self.stop()
+
+
 class AudioEngine(QObject):
     track_changed = pyqtSignal(object)          # TrackMetadata | None
     state_changed = pyqtSignal(bool)            # True = playing, False = paused/stopped
@@ -171,8 +282,9 @@ class AudioEngine(QObject):
     beat_info = pyqtSignal(float, float, float, float)  # (bpm, beat_pos, confianza, onset 0..1)
     eq_status_changed = pyqtSignal(str)
     track_stream_requested = pyqtSignal(object, object)  # (TrackMetadata, list[TrackMetadata] | None)
+    audio_route_paused = pyqtSignal(str)        # motivo de pausa automática por salida de audio
 
-    def __init__(self, eq_cache_dir: Path) -> None:
+    def __init__(self, eq_cache_dir: Path, start_hardware_monitors: bool = True) -> None:
         super().__init__()
         self.eq_cache_dir = eq_cache_dir
         self.eq_cache_dir.mkdir(parents=True, exist_ok=True)
@@ -217,11 +329,84 @@ class AudioEngine(QObject):
         self.player.playbackStateChanged.connect(self._on_playback_state_changed)
         self.player.mediaStatusChanged.connect(self._on_media_status_changed)
 
-        # Timer de 60 FPS para el visualizador de espectro y onda
+        # Timer de visualizador: inicia detenido para 0% CPU en reposo; se activa solo al reproducir
         self.vis_timer = QTimer(self)
         self.vis_timer.setInterval(22)
         self.vis_timer.timeout.connect(self._update_visualizer_frame)
-        self.vis_timer.start()
+
+        # Monitor de salidas de audio (Bluetooth / Auxiliar -> pausa automática)
+        self._media_devices: Optional[QMediaDevices] = None
+        self._known_outputs: dict[bytes, str] = {}
+        self._last_default_output_id: bytes = b""
+        self._last_default_output_desc: str = ""
+        self._port_monitor: Optional[LinuxAudioPortMonitor] = None
+        if start_hardware_monitors:
+            self._init_audio_route_monitors()
+
+    def _init_audio_route_monitors(self) -> None:
+        try:
+            self._media_devices = QMediaDevices(self)
+            self._snapshot_audio_outputs()
+            self._media_devices.audioOutputsChanged.connect(self._on_audio_outputs_changed)
+        except Exception:
+            self._media_devices = None
+
+    def _ensure_port_monitor_started(self) -> None:
+        if self._port_monitor is not None:
+            return
+        if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            return
+        try:
+            if shutil.which("pactl"):
+                self._port_monitor = LinuxAudioPortMonitor()
+                self._port_monitor.route_lost.connect(self._handle_audio_route_lost)
+                self._port_monitor.start()
+        except Exception:
+            self._port_monitor = None
+
+    def _snapshot_audio_outputs(self) -> None:
+        try:
+            outputs = QMediaDevices.audioOutputs()
+            self._known_outputs = {bytes(d.id()): d.description() for d in outputs}
+            default_dev = QMediaDevices.defaultAudioOutput()
+            self._last_default_output_id = bytes(default_dev.id())
+            self._last_default_output_desc = default_dev.description()
+        except Exception:
+            pass
+
+    def _on_audio_outputs_changed(self) -> None:
+        prev_outputs = dict(self._known_outputs)
+        prev_default_id = self._last_default_output_id
+        prev_default_desc = self._last_default_output_desc
+        self._snapshot_audio_outputs()
+
+        removed_ids = set(prev_outputs.keys()) - set(self._known_outputs.keys())
+        reason = ""
+        if removed_ids:
+            removed_descs = [prev_outputs[rid] for rid in removed_ids]
+            if prev_default_id in removed_ids or any(_is_external_or_headphone_desc(d) for d in removed_descs):
+                reason = f"Salida desconectada: {removed_descs[0]}"
+        elif (
+            prev_default_id
+            and self._last_default_output_id
+            and prev_default_id != self._last_default_output_id
+            and _is_external_or_headphone_desc(prev_default_desc)
+            and not _is_external_or_headphone_desc(self._last_default_output_desc)
+        ):
+            reason = f"Cambio de salida a altavoz ({self._last_default_output_desc})"
+
+        if reason:
+            self._handle_audio_route_lost(reason)
+
+    def _handle_audio_route_lost(self, reason: str) -> None:
+        if self.is_playing():
+            self.pause()
+            self.audio_route_paused.emit(reason)
+
+    def stop_monitors(self) -> None:
+        if self._port_monitor is not None and self._port_monitor.isRunning():
+            self._port_monitor.stop()
+            self._port_monitor.wait(800)
 
     # -------------------- Controles de reproducción -------------------- #
 
@@ -514,10 +699,18 @@ class AudioEngine(QObject):
     def _update_visualizer_frame(self) -> None:
         num_bars = 32
         if not self.is_playing():
-            # Decaimiento suave a cero cuando está en pausa
-            self._smooth_bars *= 0.86
-            self._onset_smooth *= 0.8
+            # Decaimiento suave a cero cuando está en pausa y detención automática del timer
+            self._smooth_bars *= 0.80
+            self._onset_smooth *= 0.75
             self._pos_ref_wall = 0.0  # reanclar la posición interpolada al reanudar
+            if float(np.max(self._smooth_bars)) < 0.005:
+                self._smooth_bars.fill(0.0)
+                self._onset_smooth = 0.0
+                self.spectrum_updated.emit(self._smooth_bars.copy(), np.zeros(128, dtype=np.float32))
+                self.beat_info.emit(0.0, 0.0, 0.0, 0.0)
+                if self.vis_timer.isActive():
+                    self.vis_timer.stop()
+                return
             self.spectrum_updated.emit(self._smooth_bars.copy(), np.zeros(128, dtype=np.float32))
             self.beat_info.emit(0.0, 0.0, 0.0, 0.0)
             return
@@ -596,7 +789,12 @@ class AudioEngine(QObject):
         self.position_changed.emit(self.player.position(), dur_ms)
 
     def _on_playback_state_changed(self, state: QMediaPlayer.PlaybackState) -> None:
-        self.state_changed.emit(state == QMediaPlayer.PlaybackState.PlayingState)
+        playing = state == QMediaPlayer.PlaybackState.PlayingState
+        if playing:
+            if not self.vis_timer.isActive():
+                self.vis_timer.start()
+            self._ensure_port_monitor_started()
+        self.state_changed.emit(playing)
 
     def _on_media_status_changed(self, status: QMediaPlayer.MediaStatus) -> None:
         if status == QMediaPlayer.MediaStatus.BufferedMedia or status == QMediaPlayer.MediaStatus.LoadedMedia:

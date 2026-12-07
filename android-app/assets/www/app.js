@@ -7272,10 +7272,17 @@ function computeDancePose(beatPos, styleIdx, amp, idleSec) {
   };
 }
 
+let _lastIdleFrameMs = 0;
 function animateLoop(nowMs) {
   requestAnimationFrame(animateLoop);
   try {
+    if (document.hidden) return;
     if (typeof nowMs !== "number" || isNaN(nowMs)) nowMs = performance.now();
+    // En pausa y con animación ya asentada, limitar refresco a ~4 FPS para ahorrar batería/CPU
+    if (!isPlaying && danceAmp <= 0.002 && onsetImpulse <= 0.002) {
+      if (nowMs - _lastIdleFrameMs < 250) return;
+      _lastIdleFrameMs = nowMs;
+    }
     const dt = Math.min(0.05, Math.max(0.004, (nowMs - lastFrameTimeMs) / 1000));
     lastFrameTimeMs = nowMs;
     idleTimeSec += dt;
@@ -7827,6 +7834,23 @@ function drawSpectrum(beatPos, beatPulse, bass, mid, high, targetCanvas, targetC
   }
 }
 
+// Pausa automática cuando Android notifica desconexión de Bluetooth o cable auxiliar
+window.onHardwareAudioRouteLost = function() {
+  try {
+    if (typeof audio !== "undefined" && audio && !audio.paused) {
+      audio.pause();
+    }
+  } catch (_e) {}
+  try {
+    isPlaying = false;
+    if (typeof updatePlayButtonUI === "function") updatePlayButtonUI();
+    if (typeof updateFullPlayerUI === "function") updateFullPlayerUI();
+    if (typeof showToast === "function") {
+      showToast("🎧 Audio pausado al desconectar audífonos / cambiar salida");
+    }
+  } catch (_e2) {}
+};
+
 window.addEventListener("DOMContentLoaded", () => {
   // Capturar access_token si regresó del flujo OAuth2 de Google en el hash de la URL
   if (window.location.hash && window.location.hash.includes("access_token=")) {
@@ -7839,23 +7863,31 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  // Etapa 0 (Crítica): cargar estado mínimo y pintar la interfaz de inmediato
   try { loadPersistentState(); } catch(e){ console.error("Init loadPersistentState error:", e); }
-  try { verifyAndHealDownloadedTracks(false); } catch(e){ console.error("Init verifyAndHealDownloadedTracks error:", e); }
   try { initFullPlayer(); } catch(e){ console.error("Init initFullPlayer error:", e); }
-  try { renderTracks(); } catch(e){ console.error("Init renderTracks error:", e); }
   try { renderHomePlaylists(); } catch(e){ console.error("Init renderHomePlaylists error:", e); }
   try { updateAccountUI(); } catch(e){ console.error("Init updateAccountUI error:", e); }
   try { updateShuffleUI(); } catch(e){ console.error("Init updateShuffleUI error:", e); }
   try { updateRepeatUI(); } catch(e){ console.error("Init updateRepeatUI error:", e); }
   try { updateFullPlayerUI(); } catch(e){ console.error("Init updateFullPlayerUI error:", e); }
   try { updateSideMenuProfile(); } catch(e){ console.error("Init updateSideMenuProfile error:", e); }
-  try { syncCanvasDimensions(); } catch(e){ console.error("Init syncCanvasDimensions error:", e); }
-  try { animateLoop(); } catch(e){ console.error("Init animateLoop error:", e); }
 
-  // Precargar base de datos de cuentas y catálogo de Google Drive
+  // Etapa 1 (Progresiva): hidratar lista de pistas, canvas y verificación de descargas tras primer pintado
+  requestAnimationFrame(() => {
+    try { renderTracks(); } catch(e){ console.error("Init renderTracks error:", e); }
+    try { syncCanvasDimensions(); } catch(e){ console.error("Init syncCanvasDimensions error:", e); }
+    try { animateLoop(); } catch(e){ console.error("Init animateLoop error:", e); }
+  });
+
+  setTimeout(() => {
+    try { verifyAndHealDownloadedTracks(false); } catch(e){ console.error("Init verifyAndHealDownloadedTracks error:", e); }
+  }, 450);
+
+  // Etapa 2 (Diferida): sincronización de base de datos en la nube y catálogo Drive
   setTimeout(() => {
     pullCloudDatabaseFromDrive();
-  }, 250);
+  }, 900);
 
   // Escanear automáticamente la carpeta «Musica» del Drive compartido 1EE6aiD_NRvUMf8yyXHAvF2Z3RUCjEpTT
   setTimeout(() => {
@@ -7866,7 +7898,7 @@ window.addEventListener("DOMContentLoaded", () => {
     } else {
       autoDiscoverDriveMusic();
     }
-  }, 550);
+  }, 1450);
 
   const vLbl = document.getElementById("smAppVersionLabel");
   if (vLbl) vLbl.textContent = `Versión actual: v${getInstalledAppVersionName()} (GitHub)`;

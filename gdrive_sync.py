@@ -71,6 +71,18 @@ DEFAULT_CLOUD_SERVER_URL = "https://api.restful-api.dev/objects/ff808181a09d98f7
 DEFAULT_CLOUD_OBJECT_NAME = "spotilinux_database_1EE6aiD_NRvUMf8yyXHAvF2Z3RUCjEpTT"
 CLOUD_DB_FILENAME = "spotilinux_database.json"
 LEGACY_PLAYLISTS_FILENAME = "spotilinux_cloud_playlists.json"
+ADMIN_EMAILS: set[str] = {"jr.lister.2005@gmail.com"}
+
+
+def is_admin_account(account: Optional[dict]) -> bool:
+    """Devuelve True si la cuenta corresponde a un Administrador autorizado."""
+    if not isinstance(account, dict):
+        return False
+    email = str(account.get("email") or "").strip().lower()
+    if email in ADMIN_EMAILS:
+        return True
+    role = str(account.get("role") or "").strip().lower()
+    return role == "admin" and bool(account.get("is_admin", False))
 
 
 def extract_drive_id_from_url(text: str) -> str:
@@ -1469,10 +1481,19 @@ def sync_cloud_playlists_with_drive(
                 "drive_tracks": drive_tracks,
             }
             merged_acc = merge_account_records(existing_acc, incoming_acc) if existing_acc else incoming_acc
+            if acc_key in ADMIN_EMAILS or existing_acc.get("role") == "admin" or account.get("role") == "admin":
+                merged_acc["role"] = "admin"
+                merged_acc["is_admin"] = True
             db["accounts"][acc_key] = merged_acc
             local_payload["playlists"] = merged_acc.get("playlists", [])
             local_payload["likedIds"] = merged_acc.get("liked_ids", [])
             local_payload["drive_tracks"] = merged_acc.get("drive_tracks", [])
+            if isinstance(db.get("track_video_map"), dict):
+                local_payload["track_video_map"] = dict(db.get("track_video_map", {}))
+            if isinstance(db.get("deleted_gdrive_ids"), list):
+                local_payload["deleted_gdrive_ids"] = list(db.get("deleted_gdrive_ids", []))
+            if isinstance(db.get("global_cloud_playlists"), list):
+                local_payload["global_cloud_playlists"] = list(db.get("global_cloud_playlists", []))
 
         ok, msg = upload_cloud_database(cfg, db_path, db)
         return local_payload, (None if ok else msg)
@@ -1510,3 +1531,284 @@ class GDriveCloudPlaylistSyncWorker(QThread):
             self.sync_failed.emit(err)
         else:
             self.sync_completed.emit(merged)
+
+
+# =============================================================================
+# Operaciones de Administración (Cuenta Admin: jr.lister.2005@gmail.com)
+# =============================================================================
+
+def _admin_post(payload: dict, timeout: int = 25) -> tuple[bool, dict]:
+    """Envía una acción administrativa al backend serverless de Google Drive."""
+    try:
+        resp = requests.post(DEFAULT_DRIVE_SERVER_URL, json=payload, timeout=timeout)
+        if resp.status_code in (200, 201):
+            data = resp.json()
+            if isinstance(data, dict) and data.get("status") == "ok":
+                return True, data
+            return False, data if isinstance(data, dict) else {"error": resp.text[:200]}
+        return False, {"error": f"HTTP {resp.status_code}"}
+    except Exception as exc:
+        return False, {"error": str(exc)}
+
+
+def admin_fetch_overview(
+    config: GoogleDriveConfig,
+    local_db_path: Path,
+) -> dict:
+    """Descarga base de datos de cuentas, catálogo de audios y catálogo de videos en Drive."""
+    db, _fid, _msg = download_cloud_database(config, local_db_path)
+    if not isinstance(db, dict):
+        db = {"accounts": {}, "track_video_map": {}, "deleted_gdrive_ids": [], "global_cloud_playlists": []}
+
+    music_files: list[dict] = []
+    video_files: list[dict] = []
+    try:
+        r_m = requests.get(f"{DEFAULT_DRIVE_SERVER_URL}?action=list_music", timeout=18)
+        if r_m.status_code == 200:
+            mj = r_m.json()
+            if isinstance(mj, dict) and isinstance(mj.get("files"), list):
+                music_files = mj["files"]
+    except Exception:
+        pass
+
+    try:
+        r_v = requests.get(f"{DEFAULT_DRIVE_SERVER_URL}?action=list_videos", timeout=18)
+        if r_v.status_code == 200:
+            vj = r_v.json()
+            if isinstance(vj, dict) and isinstance(vj.get("files"), list):
+                video_files = vj["files"]
+    except Exception:
+        pass
+
+    deleted_set = set(db.get("deleted_gdrive_ids", []))
+    music_files = [
+        f for f in music_files
+        if f.get("id") not in deleted_set and f"gd_{f.get('id', '')}" not in deleted_set
+    ]
+
+    return {
+        "db": db,
+        "accounts": db.get("accounts", {}),
+        "music_files": music_files,
+        "video_files": video_files,
+        "track_video_map": db.get("track_video_map", {}),
+        "deleted_gdrive_ids": list(deleted_set),
+        "global_cloud_playlists": db.get("global_cloud_playlists", []),
+    }
+
+
+def admin_delete_account_cloud(
+    config: GoogleDriveConfig,
+    local_db_path: Path,
+    admin_account: dict,
+    target_email: str,
+) -> tuple[bool, str]:
+    """Elimina una cuenta de usuario tanto en el servidor como en la copia local."""
+    admin_email = str(admin_account.get("email") or "").strip().lower()
+    admin_hash = str(admin_account.get("password_hash") or "").strip()
+    target = str(target_email or "").strip().lower()
+    if not target or target == admin_email:
+        return False, "No se puede eliminar la cuenta de administrador activa."
+
+    ok_srv, res_srv = _admin_post({
+        "action": "admin_delete_account",
+        "admin_email": admin_email,
+        "admin_password_hash": admin_hash,
+        "target_email": target,
+    })
+
+    # Actualizar también copia local
+    db, _fid, _ = download_cloud_database(config, local_db_path)
+    if isinstance(db, dict) and isinstance(db.get("accounts"), dict):
+        db["accounts"].pop(target, None)
+        local_db_path.write_text(json.dumps(db, indent=2, ensure_ascii=False), encoding="utf-8")
+        if not ok_srv:
+            upload_cloud_database(config, local_db_path, db)
+
+    if ok_srv:
+        return True, f"Cuenta '{target}' eliminada correctamente en la nube."
+    return True, f"Cuenta '{target}' eliminada en copia local (nota servidor: {res_srv.get('error', 're-desplegar Apps Script para borrado directo')})."
+
+
+def admin_delete_track_cloud(
+    config: GoogleDriveConfig,
+    local_db_path: Path,
+    admin_account: dict,
+    track_id: str,
+    file_id: str = "",
+    delete_video: bool = False,
+    video_drive_id: str = "",
+) -> tuple[bool, str]:
+    """Elimina una canción de Google Drive y limpia sus referencias en la base de datos."""
+    admin_email = str(admin_account.get("email") or "").strip().lower()
+    admin_hash = str(admin_account.get("password_hash") or "").strip()
+    fid = file_id or (track_id[3:] if track_id.startswith("gd_") else track_id)
+    canonical_id = f"gd_{fid}" if fid else track_id
+
+    ok_srv, res_srv = _admin_post({
+        "action": "admin_delete_track",
+        "admin_email": admin_email,
+        "admin_password_hash": admin_hash,
+        "track_id": canonical_id,
+        "file_id": fid,
+        "delete_video": bool(delete_video),
+        "video_drive_id": video_drive_id,
+    })
+
+    # Fallback OAuth Drive API v3 si el Apps Script aún no fue republicado
+    if not ok_srv and config.access_token and fid:
+        try:
+            requests.patch(
+                f"https://www.googleapis.com/drive/v3/files/{fid}?supportsAllDrives=true",
+                headers={"Authorization": f"Bearer {config.access_token}", "Content-Type": "application/json"},
+                json={"trashed": True},
+                timeout=15,
+            )
+            if delete_video and video_drive_id:
+                requests.patch(
+                    f"https://www.googleapis.com/drive/v3/files/{video_drive_id}?supportsAllDrives=true",
+                    headers={"Authorization": f"Bearer {config.access_token}", "Content-Type": "application/json"},
+                    json={"trashed": True},
+                    timeout=15,
+                )
+        except Exception:
+            pass
+
+    # Registrar tombstone y limpiar en accounts_db.json
+    db, _fid, _ = download_cloud_database(config, local_db_path)
+    if isinstance(db, dict):
+        dels = list(db.get("deleted_gdrive_ids", []))
+        for val in (canonical_id, fid):
+            if val and val not in dels:
+                dels.append(val)
+        db["deleted_gdrive_ids"] = dels
+        vmap = db.get("track_video_map", {})
+        if isinstance(vmap, dict):
+            vmap.pop(canonical_id, None)
+            db["track_video_map"] = vmap
+        for acc in db.get("accounts", {}).values():
+            if not isinstance(acc, dict):
+                continue
+            for pl in acc.get("playlists", []) or []:
+                if isinstance(pl, dict) and isinstance(pl.get("track_ids"), list):
+                    pl["track_ids"] = [x for x in pl["track_ids"] if x not in (canonical_id, fid)]
+            if isinstance(acc.get("liked_ids"), list):
+                acc["liked_ids"] = [x for x in acc["liked_ids"] if x not in (canonical_id, fid)]
+            if isinstance(acc.get("drive_tracks"), list):
+                acc["drive_tracks"] = [
+                    t for t in acc["drive_tracks"]
+                    if isinstance(t, dict) and t.get("id") != canonical_id and t.get("driveId") != fid
+                ]
+        upload_cloud_database(config, local_db_path, db)
+
+    if ok_srv:
+        return True, f"Canción '{canonical_id}' eliminada de Google Drive y de la base de datos."
+    return True, f"Canción '{canonical_id}' marcada como eliminada y sincronizada en la base de datos."
+
+
+def admin_set_track_video_cloud(
+    config: GoogleDriveConfig,
+    local_db_path: Path,
+    admin_account: dict,
+    track_id: str,
+    video_drive_id: str,
+    video_name: str,
+    status: str = "verified",
+    trash_previous_video: bool = False,
+) -> tuple[bool, str]:
+    """Vincula, verifica o quita el video asociado a un audio en `track_video_map`."""
+    admin_email = str(admin_account.get("email") or "").strip().lower()
+    admin_hash = str(admin_account.get("password_hash") or "").strip()
+
+    ok_srv, _res = _admin_post({
+        "action": "admin_set_track_video",
+        "admin_email": admin_email,
+        "admin_password_hash": admin_hash,
+        "track_id": track_id,
+        "video_drive_id": video_drive_id,
+        "video_name": video_name,
+        "status": status,
+        "trash_previous_video": bool(trash_previous_video),
+    })
+
+    db, _fid, _ = download_cloud_database(config, local_db_path)
+    if isinstance(db, dict):
+        vmap = db.setdefault("track_video_map", {})
+        vmap[track_id] = {
+            "video_drive_id": video_drive_id,
+            "video_name": video_name,
+            "status": status,
+            "updated_at": time.time(),
+            "updated_by": admin_email,
+        }
+        upload_cloud_database(config, local_db_path, db)
+
+    return True, f"Video actualizado para {track_id} ({status})."
+
+
+def admin_upload_video_file(video_path: Path, custom_filename: str = "") -> tuple[bool, dict]:
+    """Sube un archivo de video .mp4 a la carpeta de videos de Google Drive vía proxy serverless."""
+    import base64
+    if not video_path.exists():
+        return False, {"error": "Archivo de video no encontrado."}
+    if video_path.stat().st_size > 40 * 1024 * 1024:
+        return False, {"error": "El video supera los 40 MB recomendados para subida serverless."}
+    try:
+        b64 = base64.b64encode(video_path.read_bytes()).decode("ascii")
+        fname = custom_filename.strip() or video_path.name
+        resp = requests.post(
+            DEFAULT_DRIVE_SERVER_URL,
+            json={
+                "action": "upload_file",
+                "folder_type": "video",
+                "filename": fname,
+                "mime_type": "video/mp4",
+                "file_data": b64,
+            },
+            timeout=120,
+        )
+        if resp.status_code in (200, 201):
+            data = resp.json()
+            if isinstance(data, dict) and data.get("status") == "ok" and data.get("file_id"):
+                return True, data
+            return False, data if isinstance(data, dict) else {"error": resp.text[:200]}
+        return False, {"error": f"HTTP {resp.status_code}"}
+    except Exception as exc:
+        return False, {"error": str(exc)}
+
+
+def admin_publish_cloud_playlist_cloud(
+    config: GoogleDriveConfig,
+    local_db_path: Path,
+    admin_account: dict,
+    playlist_dict: dict,
+) -> tuple[bool, str]:
+    """Crea o actualiza una playlist en la nube desde el Panel de Administrador."""
+    admin_email = str(admin_account.get("email") or "").strip().lower()
+    admin_hash = str(admin_account.get("password_hash") or "").strip()
+    playlist_dict["is_cloud"] = True
+    playlist_dict["isCloud"] = True
+
+    _admin_post({
+        "action": "admin_publish_cloud_playlist",
+        "admin_email": admin_email,
+        "admin_password_hash": admin_hash,
+        "playlist": playlist_dict,
+    })
+
+    db, _fid, _ = download_cloud_database(config, local_db_path)
+    if isinstance(db, dict):
+        gpls = list(db.get("global_cloud_playlists", []))
+        gpls = [p for p in gpls if p.get("id") != playlist_dict.get("id")]
+        gpls.append(playlist_dict)
+        db["global_cloud_playlists"] = gpls
+        acc = db.setdefault("accounts", {}).get(admin_email)
+        if isinstance(acc, dict):
+            apls = list(acc.get("playlists", []))
+            apls = [p for p in apls if p.get("id") != playlist_dict.get("id")]
+            apls.append(playlist_dict)
+            acc["playlists"] = apls
+            acc["updated_at"] = time.time()
+        ok, msg = upload_cloud_database(config, local_db_path, db)
+        return ok, msg
+    return False, "No se pudo actualizar la base de datos en la nube."

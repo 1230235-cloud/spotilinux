@@ -62,15 +62,16 @@ class VinylDiscWidget(QWidget):
         self._is_playing: bool = False
         self._cover_pixmap: Optional[QPixmap] = None
 
-        # Timer de animación a ~35 FPS
+        # Timer de animación a ~35 FPS (detenido en reposo para 0% CPU)
         self._anim_timer = QTimer(self)
         self._anim_timer.setInterval(28)
         self._anim_timer.timeout.connect(self._on_tick)
-        self._anim_timer.start()
 
     def set_playing(self, playing: bool) -> None:
         self._is_playing = playing
         self._target_arm_angle = 24.0 if playing else 0.0
+        if (self._is_playing or abs(self._target_arm_angle - self._arm_angle) > 0.1) and not self._anim_timer.isActive():
+            self._anim_timer.start()
 
     def set_cover(self, cover_path: Optional[str | Path]) -> None:
         if cover_path and Path(cover_path).exists():
@@ -97,6 +98,8 @@ class VinylDiscWidget(QWidget):
 
         if need_update:
             self.update()
+        elif not self._is_playing and self._anim_timer.isActive():
+            self._anim_timer.stop()
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -426,8 +429,33 @@ class VinylStandbyOverlay(QFrame):
         self.btn_toggle_video.setText(" Video: ON" if self.video_enabled else " Video: OFF")
         self.btn_toggle_video.setIcon(icons.get_icon("video", "#1ed760" if self.video_enabled else "#a6a6b4", 14))
 
-    def find_video_for_track(self, track_filepath: str, title: str, artist: str) -> Optional[Path]:
-        """Busca si existe un video local correspondiente al archivo o título de la canción."""
+    def find_video_for_track(
+        self,
+        track_filepath: str,
+        title: str,
+        artist: str,
+        track_id: str = "",
+        track_video_map: Optional[dict] = None,
+    ) -> Optional[Path | str]:
+        """Busca primero el mapeo explícito del Administrador (`track_video_map`) y luego fallback local por nombre."""
+        if track_id and isinstance(track_video_map, dict):
+            mapping = track_video_map.get(track_id)
+            if isinstance(mapping, dict):
+                if mapping.get("status") == "none":
+                    return None
+                local_override = str(mapping.get("local_path") or "").strip()
+                if local_override and Path(local_override).exists():
+                    return Path(local_override)
+                vid_name = str(mapping.get("video_name") or "").strip()
+                vid_id = str(mapping.get("video_drive_id") or "").strip()
+                if vid_name:
+                    for cdir in (self.base_dir / "data" / "videos", self.base_dir / "music_library" / "videos"):
+                        cand = cdir / vid_name
+                        if cand.exists():
+                            return cand
+                if vid_id:
+                    return f"https://drive.usercontent.google.com/download?id={vid_id}&export=download&confirm=t"
+
         candidates_dirs = [
             self.base_dir / "data" / "videos",
             self.base_dir / "music_library" / "videos",
@@ -466,6 +494,8 @@ class VinylStandbyOverlay(QFrame):
         cover_path: Optional[str | Path],
         track_filepath: str,
         is_playing: bool,
+        track_id: str = "",
+        track_video_map: Optional[dict] = None,
     ) -> None:
         self.lbl_track_title.setText(title or "MaoMusic")
         self.lbl_track_artist.setText(artist or "Tocadiscos OLED")
@@ -478,12 +508,22 @@ class VinylStandbyOverlay(QFrame):
             self.stop_video()
             return
 
-        vpath = self.find_video_for_track(track_filepath, title, artist)
-        if vpath and vpath.exists():
-            v_str = str(vpath.resolve())
+        vsrc = self.find_video_for_track(track_filepath, title, artist, track_id=track_id, track_video_map=track_video_map)
+        if isinstance(vsrc, Path) and vsrc.exists():
+            v_str = str(vsrc.resolve())
             if self._current_video_path != v_str:
                 self._current_video_path = v_str
                 self.player.setSource(QUrl.fromLocalFile(v_str))
+                self.player.play()
+                self.video_widget.setVisible(True)
+            elif is_playing and self.player.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
+                self.player.play()
+            elif not is_playing and self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+                self.player.pause()
+        elif isinstance(vsrc, str) and vsrc.startswith("http"):
+            if self._current_video_path != vsrc:
+                self._current_video_path = vsrc
+                self.player.setSource(QUrl(vsrc))
                 self.player.play()
                 self.video_widget.setVisible(True)
             elif is_playing and self.player.playbackState() != QMediaPlayer.PlaybackState.PlayingState:

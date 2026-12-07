@@ -21,6 +21,22 @@ var ROOT_FOLDER_ID = "1EE6aiD_NRvUMf8yyXHAvF2Z3RUCjEpTT";
 var MUSICA_FOLDER_ID = "1HeT9OPYwMUGYi4CVYLpHc4sJMIYmmJ9T";
 var VIDEOS_FOLDER_ID = "1tKyv8TEFVGP0f-r8ohMeDj5lz3OC-bsa";
 var DB_FILENAME = "spotilinux_database.json";
+var ADMIN_EMAILS = ["jr.lister.2005@gmail.com"];
+
+function isAdminEmail(email) {
+  var norm = String(email || "").toLowerCase().trim();
+  return ADMIN_EMAILS.indexOf(norm) !== -1;
+}
+
+function verifyAdminAuth(dbObj, email, passwordHash) {
+  var norm = String(email || "").toLowerCase().trim();
+  if (!isAdminEmail(norm)) return false;
+  var acc = dbObj && dbObj.accounts && dbObj.accounts[norm];
+  if (!acc) return false;
+  var storedHash = String(acc.password_hash || acc.passwordHash || "").trim();
+  if (!storedHash) return true;
+  return String(passwordHash || "").trim() === storedHash;
+}
 
 function doGet(e) {
   var action = (e && e.parameter && e.parameter.action) || "get_db";
@@ -241,6 +257,21 @@ function doPost(e) {
           baseAccounts[accKey] = mergeAccountOnServer(prevAcc, incAcc);
         }
         existingDb.accounts = baseAccounts;
+        if (dbPayload.track_video_map && typeof dbPayload.track_video_map === "object") {
+          existingDb.track_video_map = existingDb.track_video_map || {};
+          for (var vk in dbPayload.track_video_map) {
+            existingDb.track_video_map[vk] = dbPayload.track_video_map[vk];
+          }
+        }
+        if (Array.isArray(dbPayload.deleted_gdrive_ids)) {
+          var delSet = {};
+          (existingDb.deleted_gdrive_ids || []).forEach(function(id) { delSet[id] = true; });
+          dbPayload.deleted_gdrive_ids.forEach(function(id) { delSet[id] = true; });
+          existingDb.deleted_gdrive_ids = Object.keys(delSet);
+        }
+        if (Array.isArray(dbPayload.global_cloud_playlists)) {
+          existingDb.global_cloud_playlists = dbPayload.global_cloud_playlists;
+        }
         existingDb.updated_at = new Date().getTime();
         existingDb.root_folder_id = folderId;
 
@@ -287,6 +318,151 @@ function doPost(e) {
           try { sf.setTrashed(true); } catch(_e){}
         }
         return jsonResponse({ status: "ok", action: "deleted" });
+      }
+
+      // 6. Acciones de Administración (protegidas por correo y password_hash del Admin)
+      if (String(data.action || "").indexOf("admin_") === 0) {
+        var dbFilesAdm = folder.getFilesByName(DB_FILENAME);
+        var dbFileAdm = dbFilesAdm.hasNext() ? dbFilesAdm.next() : folder.createFile(DB_FILENAME, "{}", MimeType.PLAIN_TEXT);
+        var admDb = { accounts: {}, drive_catalog: [], track_video_map: {}, deleted_gdrive_ids: [], global_cloud_playlists: [] };
+        try {
+          admDb = JSON.parse(dbFileAdm.getBlob().getDataAsString("UTF-8")) || admDb;
+        } catch (_e) {}
+        if (!admDb.accounts) admDb.accounts = {};
+        if (!admDb.track_video_map) admDb.track_video_map = {};
+        if (!Array.isArray(admDb.deleted_gdrive_ids)) admDb.deleted_gdrive_ids = [];
+        if (!Array.isArray(admDb.global_cloud_playlists)) admDb.global_cloud_playlists = [];
+
+        var adminEmail = String(data.admin_email || "").toLowerCase().trim();
+        var adminHash = String(data.admin_password_hash || "").trim();
+        if (!verifyAdminAuth(admDb, adminEmail, adminHash)) {
+          return jsonResponse({ status: "error", error: "Acceso denegado: credenciales de administrador inválidas." });
+        }
+
+        if (data.action === "admin_reset_or_promote") {
+          var prevAdmin = admDb.accounts[adminEmail] || {};
+          var preservedHash = adminHash || prevAdmin.password_hash || prevAdmin.passwordHash || "";
+          delete admDb.accounts[adminEmail];
+          admDb.accounts[adminEmail] = {
+            username: String(data.username || "Lister (Admin)"),
+            email: adminEmail,
+            password_hash: preservedHash,
+            role: "admin",
+            is_admin: true,
+            playlists: [],
+            liked_ids: [],
+            drive_tracks: [],
+            created_at: new Date().getTime() / 1000,
+            updated_at: new Date().getTime() / 1000
+          };
+          admDb.updated_at = new Date().getTime();
+          dbFileAdm.setContent(JSON.stringify(admDb, null, 2));
+          return jsonResponse({ status: "ok", account: admDb.accounts[adminEmail] });
+        }
+
+        if (data.action === "admin_delete_account") {
+          var targetEmail = String(data.target_email || "").toLowerCase().trim();
+          if (!targetEmail || targetEmail === adminEmail) {
+            return jsonResponse({ status: "error", error: "No se puede eliminar la cuenta de administrador activa." });
+          }
+          delete admDb.accounts[targetEmail];
+          admDb.updated_at = new Date().getTime();
+          dbFileAdm.setContent(JSON.stringify(admDb, null, 2));
+          return jsonResponse({ status: "ok", deleted_email: targetEmail });
+        }
+
+        if (data.action === "admin_delete_track") {
+          var trackId = String(data.track_id || "").trim();
+          var fileId = String(data.file_id || (trackId.indexOf("gd_") === 0 ? trackId.substring(3) : trackId)).trim();
+          if (fileId) {
+            try { DriveApp.getFileById(fileId).setTrashed(true); } catch (_trErr) {}
+          }
+          var videoIdToTrash = String(data.video_drive_id || "").trim();
+          if (data.delete_video && videoIdToTrash) {
+            try { DriveApp.getFileById(videoIdToTrash).setTrashed(true); } catch (_trvErr) {}
+          }
+          var canonicalId = fileId ? ("gd_" + fileId) : trackId;
+          if (canonicalId && admDb.deleted_gdrive_ids.indexOf(canonicalId) === -1) {
+            admDb.deleted_gdrive_ids.push(canonicalId);
+          }
+          if (fileId && admDb.deleted_gdrive_ids.indexOf(fileId) === -1) {
+            admDb.deleted_gdrive_ids.push(fileId);
+          }
+          if (canonicalId && admDb.track_video_map[canonicalId]) {
+            delete admDb.track_video_map[canonicalId];
+          }
+          for (var accKeyDel in admDb.accounts) {
+            var aObj = admDb.accounts[accKeyDel];
+            if (!aObj) continue;
+            if (Array.isArray(aObj.playlists)) {
+              aObj.playlists.forEach(function(pl) {
+                if (Array.isArray(pl.track_ids)) {
+                  pl.track_ids = pl.track_ids.filter(function(id) { return id !== canonicalId && id !== fileId; });
+                }
+              });
+            }
+            if (Array.isArray(aObj.liked_ids)) {
+              aObj.liked_ids = aObj.liked_ids.filter(function(id) { return id !== canonicalId && id !== fileId; });
+            }
+            if (Array.isArray(aObj.drive_tracks)) {
+              aObj.drive_tracks = aObj.drive_tracks.filter(function(t) { return (t && t.id !== canonicalId && t.driveId !== fileId); });
+            }
+          }
+          admDb.updated_at = new Date().getTime();
+          dbFileAdm.setContent(JSON.stringify(admDb, null, 2));
+          return jsonResponse({ status: "ok", deleted_track_id: canonicalId });
+        }
+
+        if (data.action === "admin_set_track_video") {
+          var tId = String(data.track_id || "").trim();
+          if (!tId) return jsonResponse({ status: "error", error: "track_id requerido" });
+          var oldMapping = admDb.track_video_map[tId] || {};
+          if (data.trash_previous_video && oldMapping.video_drive_id && oldMapping.video_drive_id !== data.video_drive_id) {
+            try { DriveApp.getFileById(oldMapping.video_drive_id).setTrashed(true); } catch (_vErr) {}
+          }
+          admDb.track_video_map[tId] = {
+            video_drive_id: String(data.video_drive_id || ""),
+            video_name: String(data.video_name || ""),
+            status: String(data.status || (data.video_drive_id ? "verified" : "none")),
+            updated_at: new Date().getTime() / 1000,
+            updated_by: adminEmail
+          };
+          admDb.updated_at = new Date().getTime();
+          dbFileAdm.setContent(JSON.stringify(admDb, null, 2));
+          return jsonResponse({ status: "ok", track_id: tId, mapping: admDb.track_video_map[tId] });
+        }
+
+        if (data.action === "admin_publish_cloud_playlist") {
+          var plObj = data.playlist;
+          if (!plObj || !plObj.id) return jsonResponse({ status: "error", error: "playlist inválida" });
+          plObj.is_cloud = true;
+          plObj.isCloud = true;
+          var replaced = false;
+          for (var pi = 0; pi < admDb.global_cloud_playlists.length; pi++) {
+            if (admDb.global_cloud_playlists[pi].id === plObj.id) {
+              admDb.global_cloud_playlists[pi] = plObj;
+              replaced = true;
+              break;
+            }
+          }
+          if (!replaced) admDb.global_cloud_playlists.push(plObj);
+          var adminAcc = admDb.accounts[adminEmail];
+          if (adminAcc) {
+            if (!Array.isArray(adminAcc.playlists)) adminAcc.playlists = [];
+            var foundInAdm = false;
+            for (var ai = 0; ai < adminAcc.playlists.length; ai++) {
+              if (adminAcc.playlists[ai].id === plObj.id) {
+                adminAcc.playlists[ai] = plObj;
+                foundInAdm = true;
+                break;
+              }
+            }
+            if (!foundInAdm) adminAcc.playlists.push(plObj);
+          }
+          admDb.updated_at = new Date().getTime();
+          dbFileAdm.setContent(JSON.stringify(admDb, null, 2));
+          return jsonResponse({ status: "ok", playlist: plObj });
+        }
       }
     } finally {
       try { lock.releaseLock(); } catch (_lockErr) {}

@@ -5,13 +5,17 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.content.res.AssetFileDescriptor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
@@ -102,6 +106,86 @@ public class MediaPlaybackService extends Service implements AudioManager.OnAudi
         return instance;
     }
 
+    private boolean noisyReceiverRegistered = false;
+    private final BroadcastReceiver becomingNoisyReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null) return;
+            String act = intent.getAction();
+            if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(act)) {
+                handleHardwareAudioRouteLost("Audífonos / Bluetooth desconectados");
+            } else if (Intent.ACTION_HEADSET_PLUG.equals(act)) {
+                int state = intent.getIntExtra("state", -1);
+                if (state == 0) {
+                    handleHardwareAudioRouteLost("Cable auxiliar / audífonos desconectados");
+                }
+            }
+        }
+    };
+    private AudioDeviceCallback audioDeviceCallback = null;
+
+    private void handleHardwareAudioRouteLost(String reason) {
+        if (isPlaying) {
+            pauseNativePlayback();
+        }
+        MainActivity.dispatchJs("if(window.onHardwareAudioRouteLost){window.onHardwareAudioRouteLost();}");
+    }
+
+    private void registerAudioRouteMonitors() {
+        try {
+            IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+            filter.addAction(Intent.ACTION_HEADSET_PLUG);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(becomingNoisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(becomingNoisyReceiver, filter);
+            }
+            noisyReceiverRegistered = true;
+        } catch (Throwable ignored) {}
+
+        if (audioManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                audioDeviceCallback = new AudioDeviceCallback() {
+                    @Override
+                    public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
+                        if (removedDevices == null || !isPlaying) return;
+                        for (AudioDeviceInfo dev : removedDevices) {
+                            if (dev == null || !dev.isSink()) continue;
+                            int t = dev.getType();
+                            if (t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                                    || t == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                                    || t == AudioDeviceInfo.TYPE_LINE_ANALOG
+                                    || t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                                    || t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                                    || t == AudioDeviceInfo.TYPE_USB_HEADSET
+                                    || t == AudioDeviceInfo.TYPE_USB_DEVICE
+                                    || t == 26 /* TYPE_BLE_HEADSET */) {
+                                handleHardwareAudioRouteLost("Salida externa desconectada");
+                                break;
+                            }
+                        }
+                    }
+                };
+                audioManager.registerAudioDeviceCallback(audioDeviceCallback, uiSyncHandler);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private void unregisterAudioRouteMonitors() {
+        if (noisyReceiverRegistered) {
+            try {
+                unregisterReceiver(becomingNoisyReceiver);
+            } catch (Throwable ignored) {}
+            noisyReceiverRegistered = false;
+        }
+        if (audioManager != null && audioDeviceCallback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                audioManager.unregisterAudioDeviceCallback(audioDeviceCallback);
+            } catch (Throwable ignored) {}
+            audioDeviceCallback = null;
+        }
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -130,6 +214,7 @@ public class MediaPlaybackService extends Service implements AudioManager.OnAudi
 
         initMediaPlayer();
         initMediaSession();
+        registerAudioRouteMonitors();
 
         // Iniciar en primer plano inmediatamente para satisfacer el contrato de Android (elimina ANR / RemoteServiceException)
         startForegroundImmediately();
@@ -916,6 +1001,7 @@ public class MediaPlaybackService extends Service implements AudioManager.OnAudi
     @Override
     public void onDestroy() {
         instance = null;
+        unregisterAudioRouteMonitors();
         if (uiSyncHandler != null) {
             uiSyncHandler.removeCallbacksAndMessages(null);
         }
