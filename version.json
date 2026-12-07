@@ -1,17 +1,17 @@
 {
-  "versionCode": 36,
-  "versionName": "2.16.1",
-  "releaseDate": "2026-11-09",
+  "versionCode": 37,
+  "versionName": "2.17.0",
+  "releaseDate": "2026-12-07",
   "minAndroidSdk": 24,
   "apkUrl": "https://raw.githubusercontent.com/1230235-cloud/spotilinux/main/dist/MaoMusic.apk",
   "desktop": {
-    "version": "2.16.1",
+    "version": "2.17.0",
     "gitRepo": "https://github.com/1230235-cloud/spotilinux.git",
     "updateCommand": "git pull origin main"
   },
   "changelog": [
-    "Agrupación automática de canciones descargadas en Playlists en la Nube con ID canónico de Google Drive (gd_<file_id>) y sincronización de snapshots entre Escritorio y Android",
-    "Optimización integral pre-mercado: 0 duplicación de archivos al escanear música local, liberación diferida de WakeLock y cierre limpio de conexiones SQLite",
-    "Seguridad y concurrencia en la nube: LockService en Google Apps Script, merge seguro de cuentas y sanitización de puente JS en Android"
+    "Arranque progresivo multi-hilo con carga diferida del catálogo y ahorro de CPU/batería en reposo",
+    "Pausa automática instantánea al desconectar audífonos Bluetooth o cable auxiliar (Android ACTION_AUDIO_BECOMING_NOISY + Linux QMediaDevices/PipeWire)",
+    "Nuevo Panel de Administrador (cuentas, catálogo global, playlists en la nube y verificación/reemplazo de videos por audio)"
   ]
 }
