@@ -1556,7 +1556,7 @@ def admin_fetch_overview(
     local_db_path: Path,
 ) -> dict:
     """Descarga base de datos de cuentas, catálogo de audios y catálogo de videos en Drive."""
-    db, _fid, _msg = download_cloud_database(config, local_db_path)
+    db, _fid = download_cloud_database(config, local_db_path)
     if not isinstance(db, dict):
         db = {"accounts": {}, "track_video_map": {}, "deleted_gdrive_ids": [], "global_cloud_playlists": []}
 
@@ -1618,7 +1618,7 @@ def admin_delete_account_cloud(
     })
 
     # Actualizar también copia local
-    db, _fid, _ = download_cloud_database(config, local_db_path)
+    db, _fid = download_cloud_database(config, local_db_path)
     if isinstance(db, dict) and isinstance(db.get("accounts"), dict):
         db["accounts"].pop(target, None)
         local_db_path.write_text(json.dumps(db, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -1675,7 +1675,7 @@ def admin_delete_track_cloud(
             pass
 
     # Registrar tombstone y limpiar en accounts_db.json
-    db, _fid, _ = download_cloud_database(config, local_db_path)
+    db, _fid = download_cloud_database(config, local_db_path)
     if isinstance(db, dict):
         dels = list(db.get("deleted_gdrive_ids", []))
         for val in (canonical_id, fid):
@@ -1731,7 +1731,7 @@ def admin_set_track_video_cloud(
         "trash_previous_video": bool(trash_previous_video),
     })
 
-    db, _fid, _ = download_cloud_database(config, local_db_path)
+    db, _fid = download_cloud_database(config, local_db_path)
     if isinstance(db, dict):
         vmap = db.setdefault("track_video_map", {})
         vmap[track_id] = {
@@ -1796,7 +1796,7 @@ def admin_publish_cloud_playlist_cloud(
         "playlist": playlist_dict,
     })
 
-    db, _fid, _ = download_cloud_database(config, local_db_path)
+    db, _fid = download_cloud_database(config, local_db_path)
     if isinstance(db, dict):
         gpls = list(db.get("global_cloud_playlists", []))
         gpls = [p for p in gpls if p.get("id") != playlist_dict.get("id")]
