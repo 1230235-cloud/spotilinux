@@ -1353,6 +1353,142 @@ def merge_account_records(acc_a: dict, acc_b: dict) -> dict:
     return merged
 
 
+def is_cloud_playlist_dict(p: dict) -> bool:
+    """Retorna True si el diccionario representa una Playlist en la Nube compartida."""
+    if not isinstance(p, dict):
+        return False
+    desc = str(p.get("description") or p.get("desc") or "").lower()
+    return bool(
+        p.get("is_cloud")
+        or p.get("isCloud")
+        or "en la nube" in desc
+        or "cola de descargas" in desc
+        or "administrador" in desc
+    )
+
+
+def _merge_playlist_dicts(base_pl: dict, inc_pl: dict) -> dict:
+    """Combina dos definiciones de la misma playlist en la nube conservando la unión de pistas y snapshots."""
+    base_tids = list(base_pl.get("track_ids", base_pl.get("trackIds", [])) or [])
+    inc_tids = list(inc_pl.get("track_ids", inc_pl.get("trackIds", [])) or [])
+    combined: list[str] = []
+    seen: set[str] = set()
+    for tid in base_tids + inc_tids:
+        t_str = str(tid or "").strip()
+        if t_str and t_str not in seen:
+            seen.add(t_str)
+            combined.append(t_str)
+    has_gd = any(t.startswith("gd_") for t in combined)
+    if has_gd:
+        combined = [t for t in combined if not (len(t) == 16 and all(c in "0123456789abcdef" for c in t.lower()))]
+
+    snaps_by_id: dict[str, dict] = {}
+    for s in list(base_pl.get("tracks_snapshot") or []) + list(inc_pl.get("tracks_snapshot") or []):
+        if isinstance(s, dict) and s.get("id"):
+            snaps_by_id[str(s["id"])] = s
+
+    cov_url = str(inc_pl.get("cover_url") or inc_pl.get("coverUrl") or base_pl.get("cover_url") or base_pl.get("coverUrl") or "")
+    cov_did = str(inc_pl.get("cover_drive_id") or inc_pl.get("coverDriveId") or base_pl.get("cover_drive_id") or base_pl.get("coverDriveId") or "")
+    cov_path = str(inc_pl.get("cover_path") or inc_pl.get("coverPath") or base_pl.get("cover_path") or base_pl.get("coverPath") or "")
+
+    return {
+        "id": str(base_pl.get("id") or inc_pl.get("id") or ""),
+        "name": str(inc_pl.get("name") or base_pl.get("name") or "Playlist en la Nube"),
+        "description": str(inc_pl.get("description") or inc_pl.get("desc") or base_pl.get("description") or base_pl.get("desc") or "Playlist en la Nube"),
+        "track_ids": combined,
+        "trackIds": combined,
+        "tracks_snapshot": list(snaps_by_id.values()),
+        "created_at": min(
+            float(base_pl.get("created_at") or time.time()),
+            float(inc_pl.get("created_at") or time.time()),
+        ),
+        "is_cloud": True,
+        "isCloud": True,
+        "cover_url": cov_url,
+        "coverUrl": cov_url,
+        "cover_drive_id": cov_did,
+        "coverDriveId": cov_did,
+        "cover_path": cov_path,
+    }
+
+
+def collect_shared_cloud_playlists(db: dict) -> list[dict]:
+    """Recopila y unifica todas las playlists en la nube (`is_cloud=True`) de `global_cloud_playlists` y de todas las cuentas."""
+    if not isinstance(db, dict):
+        return []
+    deleted_set = set(db.get("deleted_gdrive_ids", []) or [])
+    by_id: dict[str, dict] = {}
+    by_name: dict[str, str] = {}
+
+    sources: list[dict] = []
+    for p in db.get("global_cloud_playlists", []) or []:
+        if isinstance(p, dict):
+            sources.append(p)
+    for acc_key, acc in (db.get("accounts", {}) or {}).items():
+        if acc_key == "global_playback_session" or not isinstance(acc, dict):
+            continue
+        for p in acc.get("playlists", []) or []:
+            if is_cloud_playlist_dict(p):
+                sources.append(p)
+
+    for raw_p in sources:
+        pid = str(raw_p.get("id") or "").strip()
+        pname = str(raw_p.get("name") or "").strip()
+        if not pid and not pname:
+            continue
+        pname_low = pname.lower()
+        target_id = pid if pid in by_id else by_name.get(pname_low, pid or f"pl_cloud_{abs(hash(pname_low)) % 1000000}")
+        if target_id in by_id:
+            merged_pl = _merge_playlist_dicts(by_id[target_id], raw_p)
+        else:
+            merged_pl = _merge_playlist_dicts({"id": target_id}, raw_p)
+        if deleted_set:
+            merged_pl["track_ids"] = [t for t in merged_pl["track_ids"] if t not in deleted_set and (not t.startswith("gd_") or t[3:] not in deleted_set)]
+            merged_pl["trackIds"] = list(merged_pl["track_ids"])
+        by_id[target_id] = merged_pl
+        if pname_low:
+            by_name[pname_low] = target_id
+
+    return list(by_id.values())
+
+
+def merge_shared_cloud_playlists_into_account(acc_playlists: list[dict], shared_cloud_pls: list[dict]) -> list[dict]:
+    """Integra las playlists compartidas en la nube dentro de la lista de playlists de una cuenta sin duplicar."""
+    result: list[dict] = []
+    by_id: dict[str, int] = {}
+    by_name: dict[str, int] = {}
+    for p in acc_playlists or []:
+        if not isinstance(p, dict):
+            continue
+        idx = len(result)
+        result.append(dict(p))
+        pid = str(p.get("id") or "").strip()
+        pname = str(p.get("name") or "").strip().lower()
+        if pid:
+            by_id[pid] = idx
+        if pname:
+            by_name[pname] = idx
+
+    for sp in shared_cloud_pls or []:
+        if not isinstance(sp, dict):
+            continue
+        pid = str(sp.get("id") or "").strip()
+        pname = str(sp.get("name") or "").strip().lower()
+        match_idx = by_id.get(pid)
+        if match_idx is None and pname:
+            match_idx = by_name.get(pname)
+        if match_idx is not None:
+            result[match_idx] = _merge_playlist_dicts(result[match_idx], sp)
+        else:
+            idx = len(result)
+            result.append(dict(sp))
+            if pid:
+                by_id[pid] = idx
+            if pname:
+                by_name[pname] = idx
+    return result
+
+
 def upload_cloud_database(
     config: GoogleDriveConfig,
     local_db_path: Path,
@@ -1360,7 +1496,7 @@ def upload_cloud_database(
     existing_file_id: Optional[str] = None,
 ) -> tuple[bool, str]:
     """
-    Guarda la base de datos localmente en data/accounts_db.json y la sube/actualiza en la carpeta
+    Guarda la base de datos localmente en data/accounts_db.json de forma atómica y la sube/actualiza en la carpeta
     1EE6aiD_NRvUMf8yyXHAvF2Z3RUCjEpTT de Google Drive como spotilinux_database.json.
     """
     if isinstance(local_db_path, dict) and isinstance(db_data, Path):
@@ -1371,7 +1507,9 @@ def upload_cloud_database(
     db_data["root_folder_id"] = fid
     local_db_path.parent.mkdir(parents=True, exist_ok=True)
     json_bytes = json.dumps(db_data, indent=2, ensure_ascii=False).encode("utf-8")
-    local_db_path.write_text(json_bytes.decode("utf-8"), encoding="utf-8")
+    tmp_path = local_db_path.with_suffix(".tmp")
+    tmp_path.write_bytes(json_bytes)
+    tmp_path.replace(local_db_path)
 
     # 1. Siempre sincronizar con el Servidor Oficial de Google Drive (Apps Script Web App)
     cloud_synced = False
@@ -1485,15 +1623,35 @@ def sync_cloud_playlists_with_drive(
                 merged_acc["role"] = "admin"
                 merged_acc["is_admin"] = True
             db["accounts"][acc_key] = merged_acc
-            local_payload["playlists"] = merged_acc.get("playlists", [])
-            local_payload["likedIds"] = merged_acc.get("liked_ids", [])
-            local_payload["drive_tracks"] = merged_acc.get("drive_tracks", [])
-            if isinstance(db.get("track_video_map"), dict):
-                local_payload["track_video_map"] = dict(db.get("track_video_map", {}))
-            if isinstance(db.get("deleted_gdrive_ids"), list):
-                local_payload["deleted_gdrive_ids"] = list(db.get("deleted_gdrive_ids", []))
-            if isinstance(db.get("global_cloud_playlists"), list):
-                local_payload["global_cloud_playlists"] = list(db.get("global_cloud_playlists", []))
+
+        # Recopilar y propagar todas las Playlists en la Nube a global_cloud_playlists y a todas las cuentas
+        shared_cloud_pls = collect_shared_cloud_playlists(db)
+        db["global_cloud_playlists"] = shared_cloud_pls
+        if shared_cloud_pls:
+            for k_acc, rec_acc in db.get("accounts", {}).items():
+                if k_acc == "global_playback_session" or not isinstance(rec_acc, dict):
+                    continue
+                rec_acc["playlists"] = merge_shared_cloud_playlists_into_account(
+                    rec_acc.get("playlists", []),
+                    shared_cloud_pls,
+                )
+
+        if acc_key and acc_key in db.get("accounts", {}):
+            final_acc = db["accounts"][acc_key]
+            local_payload["playlists"] = final_acc.get("playlists", [])
+            local_payload["likedIds"] = final_acc.get("liked_ids", [])
+            local_payload["drive_tracks"] = final_acc.get("drive_tracks", [])
+        else:
+            local_payload["playlists"] = merge_shared_cloud_playlists_into_account(
+                local_payload.get("playlists", []),
+                shared_cloud_pls,
+            )
+
+        if isinstance(db.get("track_video_map"), dict):
+            local_payload["track_video_map"] = dict(db.get("track_video_map", {}))
+        if isinstance(db.get("deleted_gdrive_ids"), list):
+            local_payload["deleted_gdrive_ids"] = list(db.get("deleted_gdrive_ids", []))
+        local_payload["global_cloud_playlists"] = list(shared_cloud_pls)
 
         ok, msg = upload_cloud_database(cfg, db_path, db)
         return local_payload, (None if ok else msg)
@@ -1802,13 +1960,18 @@ def admin_publish_cloud_playlist_cloud(
         gpls = [p for p in gpls if p.get("id") != playlist_dict.get("id")]
         gpls.append(playlist_dict)
         db["global_cloud_playlists"] = gpls
-        acc = db.setdefault("accounts", {}).get(admin_email)
-        if isinstance(acc, dict):
-            apls = list(acc.get("playlists", []))
-            apls = [p for p in apls if p.get("id") != playlist_dict.get("id")]
-            apls.append(playlist_dict)
-            acc["playlists"] = apls
-            acc["updated_at"] = time.time()
+        # Propagar la playlist en la nube a todas las cuentas para visibilidad inmediata multi-cuenta
+        shared_pls = collect_shared_cloud_playlists(db)
+        db["global_cloud_playlists"] = shared_pls
+        for k_acc, rec_acc in db.setdefault("accounts", {}).items():
+            if k_acc == "global_playback_session" or not isinstance(rec_acc, dict):
+                continue
+            rec_acc["playlists"] = merge_shared_cloud_playlists_into_account(
+                rec_acc.get("playlists", []),
+                shared_pls,
+            )
+            if k_acc == admin_email:
+                rec_acc["updated_at"] = time.time()
         ok, msg = upload_cloud_database(config, local_db_path, db)
         return ok, msg
     return False, "No se pudo actualizar la base de datos en la nube."

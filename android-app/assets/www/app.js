@@ -6075,6 +6075,58 @@ function handleTokenManualInput() {
 
 let cachedCloudDbFileId = null;
 
+function collectSharedCloudPlaylistsFromDb(payload) {
+  const sources = [];
+  if (payload && Array.isArray(payload.global_cloud_playlists)) {
+    sources.push(...payload.global_cloud_playlists);
+  }
+  const allAccounts = Object.assign({}, accountsDb || {}, (payload && payload.accounts && typeof payload.accounts === "object") ? payload.accounts : {});
+  for (const [accKey, accObj] of Object.entries(allAccounts)) {
+    if (accKey === "global_playback_session" || !accObj || typeof accObj !== "object") continue;
+    const pls = Array.isArray(accObj.playlists) ? accObj.playlists : [];
+    for (const p of pls) {
+      if (!p || typeof p !== "object") continue;
+      const desc = String(p.description || p.desc || "").toLowerCase();
+      if (p.is_cloud || p.isCloud || desc.includes("en la nube") || desc.includes("cola de descargas") || desc.includes("administrador")) {
+        sources.push(p);
+      }
+    }
+  }
+  const byKey = new Map();
+  for (const p of sources) {
+    const pid = String(p.id || "").trim();
+    const pname = String(p.name || "").trim();
+    const key = (pname || pid).toLowerCase();
+    if (!key) continue;
+    const incomingIds = Array.isArray(p.trackIds) ? p.trackIds : (Array.isArray(p.track_ids) ? p.track_ids : []);
+    const incomingSnaps = Array.isArray(p.tracks_snapshot) ? p.tracks_snapshot : [];
+    if (!byKey.has(key)) {
+      byKey.set(key, {
+        ...p,
+        id: pid || ("pl_cloud_" + key.replace(/[^a-z0-9]/g, "_")),
+        is_cloud: true,
+        isCloud: true,
+        track_ids: [...new Set(incomingIds)],
+        trackIds: [...new Set(incomingIds)],
+        tracks_snapshot: [...incomingSnaps],
+      });
+    } else {
+      const prev = byKey.get(key);
+      const mergedIds = [...new Set([...(prev.track_ids || []), ...incomingIds])];
+      const snapMap = new Map();
+      for (const s of [...(prev.tracks_snapshot || []), ...incomingSnaps]) {
+        if (s && s.id) snapMap.set(s.id, s);
+      }
+      prev.track_ids = mergedIds;
+      prev.trackIds = mergedIds;
+      prev.tracks_snapshot = Array.from(snapMap.values());
+      prev.is_cloud = true;
+      prev.isCloud = true;
+    }
+  }
+  return Array.from(byKey.values());
+}
+
 window.onCloudDatabaseFetched = function(jsonStr, fileId) {
   if (jsonStr) {
     try {
@@ -6083,9 +6135,14 @@ window.onCloudDatabaseFetched = function(jsonStr, fileId) {
       if (payload.accounts && typeof payload.accounts === "object") {
         Object.assign(accountsDb, payload.accounts);
       }
-      // Únicamente restaurar playlists y estado si el usuario ha iniciado sesión explícitamente con su cuenta
+      const sharedCloudPls = collectSharedCloudPlaylistsFromDb(payload);
+      if (sharedCloudPls.length > 0) {
+        applyAccountRecordToState({ playlists: sharedCloudPls });
+      }
       if (userAccount && userAccount.email && accountsDb[userAccount.email]) {
         applyAccountRecordToState(accountsDb[userAccount.email]);
+      }
+      if (sharedCloudPls.length > 0 || (userAccount && userAccount.email && accountsDb[userAccount.email])) {
         savePersistentState();
         renderHomePlaylists();
         renderTracks();
@@ -6128,6 +6185,10 @@ async function pullCloudDatabaseFromDrive() {
       if (payload.accounts && typeof payload.accounts === "object") {
         Object.assign(accountsDb, payload.accounts);
       }
+      const sharedCloudPls = collectSharedCloudPlaylistsFromDb(payload);
+      if (sharedCloudPls.length > 0) {
+        applyAccountRecordToState({ playlists: sharedCloudPls });
+      }
       applyAccountRecordToState(payload);
       if (userAccount && userAccount.email && accountsDb[userAccount.email]) {
         applyAccountRecordToState(accountsDb[userAccount.email]);
@@ -6169,6 +6230,10 @@ async function pullCloudDatabaseFromDrive() {
         const cloudData = await dlRes.json();
         if (cloudData.accounts && typeof cloudData.accounts === "object") {
           Object.assign(accountsDb, cloudData.accounts);
+        }
+        const sharedCloudPls2 = collectSharedCloudPlaylistsFromDb(cloudData);
+        if (sharedCloudPls2.length > 0) {
+          applyAccountRecordToState({ playlists: sharedCloudPls2 });
         }
         applyAccountRecordToState(cloudData);
         if (userAccount && userAccount.email && accountsDb[userAccount.email]) {

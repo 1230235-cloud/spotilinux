@@ -1,17 +1,17 @@
 {
-  "versionCode": 37,
-  "versionName": "2.17.0",
-  "releaseDate": "2026-12-07",
+  "versionCode": 38,
+  "versionName": "2.17.1",
+  "releaseDate": "2026-12-10",
   "minAndroidSdk": 24,
   "apkUrl": "https://raw.githubusercontent.com/1230235-cloud/spotilinux/main/dist/MaoMusic.apk",
   "desktop": {
-    "version": "2.17.0",
+    "version": "2.17.1",
     "gitRepo": "https://github.com/1230235-cloud/spotilinux.git",
     "updateCommand": "git pull origin main"
   },
   "changelog": [
-    "Arranque progresivo multi-hilo con carga diferida del catálogo y ahorro de CPU/batería en reposo",
-    "Pausa automática instantánea al desconectar audífonos Bluetooth o cable auxiliar (Android ACTION_AUDIO_BECOMING_NOISY + Linux QMediaDevices/PipeWire)",
-    "Nuevo Panel de Administrador (cuentas, catálogo global, playlists en la nube y verificación/reemplazo de videos por audio)"
+    "Playlists en la Nube compartidas globalmente: cualquier playlist creada o descargada hacia la nube (desde Admin o cualquier cuenta) aparece automáticamente en todas las cuentas (Escritorio y Android)",
+    "Escritura atómica de accounts_db.json para evitar corrupción local al sincronizar",
+    "Arranque progresivo multi-hilo, auto-pausa Bluetooth/Auxiliar y Panel de Administrador"
   ]
 }

@@ -446,18 +446,20 @@ function doPost(e) {
             }
           }
           if (!replaced) admDb.global_cloud_playlists.push(plObj);
-          var adminAcc = admDb.accounts[adminEmail];
-          if (adminAcc) {
-            if (!Array.isArray(adminAcc.playlists)) adminAcc.playlists = [];
-            var foundInAdm = false;
-            for (var ai = 0; ai < adminAcc.playlists.length; ai++) {
-              if (adminAcc.playlists[ai].id === plObj.id) {
-                adminAcc.playlists[ai] = plObj;
-                foundInAdm = true;
+          for (var accKeyPub in admDb.accounts) {
+            if (accKeyPub === "global_playback_session") continue;
+            var targetAcc = admDb.accounts[accKeyPub];
+            if (!targetAcc) continue;
+            if (!Array.isArray(targetAcc.playlists)) targetAcc.playlists = [];
+            var foundInAcc = false;
+            for (var ai = 0; ai < targetAcc.playlists.length; ai++) {
+              if (targetAcc.playlists[ai].id === plObj.id) {
+                targetAcc.playlists[ai] = plObj;
+                foundInAcc = true;
                 break;
               }
             }
-            if (!foundInAdm) adminAcc.playlists.push(plObj);
+            if (!foundInAcc) targetAcc.playlists.push(plObj);
           }
           admDb.updated_at = new Date().getTime();
           dbFileAdm.setContent(JSON.stringify(admDb, null, 2));

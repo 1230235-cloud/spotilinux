@@ -98,6 +98,7 @@ from gdrive_sync import (
     GDriveUploadWorker,
     GoogleDriveConfig,
     canonical_drive_track_id,
+    collect_shared_cloud_playlists,
     download_cloud_database,
     extract_drive_id_from_url,
     fetch_google_user_profile,
@@ -3043,6 +3044,17 @@ class SpotiLinuxWindow(QMainWindow):
                     "is_admin": is_adm,
                 }
                 pl_count, drive_count = self.store.apply_account_record(acc)
+                # También aplicar todas las playlists en la nube compartidas entre cuentas
+                try:
+                    if self.store.accounts_db_path.exists():
+                        raw_db = json.loads(self.store.accounts_db_path.read_text(encoding="utf-8"))
+                        shared_pls = collect_shared_cloud_playlists(raw_db)
+                        if shared_pls:
+                            sp_c, sd_c = self.store.apply_account_record({"playlists": shared_pls})
+                            pl_count += sp_c
+                            drive_count += sd_c
+                except Exception:
+                    pass
                 self._sync_playlists_to_cloud(notify=False)
                 self._refresh_playlist_sidebar()
                 self._update_admin_ui_visibility()
@@ -4698,19 +4710,23 @@ class SpotiLinuxWindow(QMainWindow):
                     self.store.tracks.pop(did, None)
                     self.store.tracks.pop(f"gd_{did}", None)
                     changed = True
-        # Restaurar canciones de Drive que vengan en la cuenta o en el archivo sincronizado
+        # Restaurar canciones de Drive y playlists compartidas en la nube
         acc_block = merged.get("account") if isinstance(merged.get("account"), dict) else {}
-        if acc_block or merged.get("drive_tracks") or merged.get("playlists"):
+        combined_pls = list(merged.get("playlists", []) or [])
+        for gpl in (merged.get("global_cloud_playlists") or []):
+            if isinstance(gpl, dict):
+                combined_pls.append(gpl)
+        if acc_block or merged.get("drive_tracks") or combined_pls:
             fake_acc = {
                 "drive_tracks": merged.get("drive_tracks") or acc_block.get("drive_tracks", []),
-                "playlists": merged.get("playlists", []),
+                "playlists": combined_pls,
                 "liked_ids": merged.get("likedIds", []),
             }
             pl_r, drv_r = self.store.apply_account_record(fake_acc)
             if pl_r or drv_r:
                 changed = True
 
-        cloud_playlists = merged.get("playlists", [])
+        cloud_playlists = list(combined_pls)
         if isinstance(cloud_playlists, dict):
             cloud_playlists = list(cloud_playlists.values())
         for cp in cloud_playlists:

@@ -8,7 +8,11 @@ from unittest.mock import MagicMock
 from PyQt6.QtWidgets import QApplication
 
 from audio_engine import AudioEngine, _is_external_or_headphone_desc, _is_speaker_desc
-from gdrive_sync import is_admin_account
+from gdrive_sync import (
+    collect_shared_cloud_playlists,
+    is_admin_account,
+    merge_shared_cloud_playlists_into_account,
+)
 from storage import LibraryStore
 from vinyl_view import VinylDiscWidget, VinylStandbyOverlay
 
@@ -115,6 +119,50 @@ class TestProgressiveBootAutoPauseAndAdmin(unittest.TestCase):
 
             res2 = overlay.find_video_for_track("gdrive://track2", "Song 2", "Artist", track_id="gd_track2", track_video_map=vmap)
             self.assertIsNone(res2)
+
+    def test_cloud_playlists_shared_across_all_accounts(self):
+        db = {
+            "accounts": {
+                "jr.lister.2005@gmail.com": {
+                    "username": "Lister (Admin)",
+                    "role": "admin",
+                    "playlists": [
+                        {
+                            "id": "pl_admin_new",
+                            "name": "Mix Anime Nube",
+                            "description": "Playlist generada desde cola de descargas (en la Nube)",
+                            "is_cloud": True,
+                            "track_ids": ["gd_song11111111", "gd_song22222222"],
+                        }
+                    ],
+                },
+                "lis.gar.2005@gmail.com": {
+                    "username": "Maomao",
+                    "playlists": [
+                        {
+                            "id": "pl_personal",
+                            "name": "Solo Mia",
+                            "description": "Personal",
+                            "is_cloud": False,
+                            "track_ids": ["gd_song33333333"],
+                        }
+                    ],
+                },
+            },
+            "global_cloud_playlists": [],
+        }
+        shared = collect_shared_cloud_playlists(db)
+        self.assertEqual(len(shared), 1)
+        self.assertEqual(shared[0]["name"], "Mix Anime Nube")
+        self.assertEqual(shared[0]["track_ids"], ["gd_song11111111", "gd_song22222222"])
+
+        other_pls = merge_shared_cloud_playlists_into_account(
+            db["accounts"]["lis.gar.2005@gmail.com"]["playlists"],
+            shared,
+        )
+        names = [p["name"] for p in other_pls]
+        self.assertIn("Solo Mia", names)
+        self.assertIn("Mix Anime Nube", names)
 
 
 if __name__ == "__main__":
