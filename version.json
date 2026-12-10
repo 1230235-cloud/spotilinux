@@ -1,17 +1,17 @@
 {
-  "versionCode": 38,
-  "versionName": "2.17.1",
+  "versionCode": 39,
+  "versionName": "2.17.2",
   "releaseDate": "2026-12-10",
   "minAndroidSdk": 24,
   "apkUrl": "https://raw.githubusercontent.com/1230235-cloud/spotilinux/main/dist/MaoMusic.apk",
   "desktop": {
-    "version": "2.17.1",
+    "version": "2.17.2",
     "gitRepo": "https://github.com/1230235-cloud/spotilinux.git",
     "updateCommand": "git pull origin main"
   },
   "changelog": [
-    "Playlists en la Nube compartidas globalmente: cualquier playlist creada o descargada hacia la nube (desde Admin o cualquier cuenta) aparece automáticamente en todas las cuentas (Escritorio y Android)",
-    "Escritura atómica de accounts_db.json para evitar corrupción local al sincronizar",
-    "Arranque progresivo multi-hilo, auto-pausa Bluetooth/Auxiliar y Panel de Administrador"
+    "Corrección crítica de pérdida de canciones en playlists de usuario: Android ahora sube solo la cuenta activa (sin pisar otras cuentas con caché vieja), usa IDs canónicos gd_<id> y no sobrescribe playlists locales al abrir el modal",
+    "Escritorio conserva IDs de canciones en la nube (gd_...) en playlists aunque todavía no estén escaneadas localmente",
+    "Protección anti-sobrescritura por timestamp en el servidor de Google Drive (mergeAccountOnServer)"
   ]
 }

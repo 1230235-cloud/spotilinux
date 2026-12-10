@@ -317,14 +317,24 @@ class LibraryStore:
             if fp.startswith("gdrive://") or fp.startswith("cloud://pending") or Path(fp).exists():
                 tracks[tid] = TrackMetadata.from_dict(tdata)
 
-        liked_ids = [tid for tid in raw.get("liked_ids", []) if tid in tracks]
+        liked_ids = [
+            tid for tid in raw.get("liked_ids", [])
+            if (tid in tracks or str(tid).startswith("gd_"))
+            and tid not in deleted_set
+            and (not str(tid).startswith("gd_") or str(tid)[3:] not in deleted_set)
+        ]
         playlists: dict[str, Playlist] = {}
         for pid, pdata in raw.get("playlists", {}).items():
             pl = Playlist.from_dict(pdata)
             desc_low = str(pl.description or "").lower()
             if "cola de descargas" in desc_low or "en la nube" in desc_low:
                 pl.is_cloud = True
-            pl.track_ids = [tid for tid in pl.track_ids if tid in tracks]
+            pl.track_ids = [
+                tid for tid in pl.track_ids
+                if (tid in tracks or str(tid).startswith("gd_"))
+                and tid not in deleted_set
+                and (not str(tid).startswith("gd_") or str(tid)[3:] not in deleted_set)
+            ]
             playlists[pid] = pl
 
         recent_ids = [tid for tid in raw.get("recent_ids", []) if tid in tracks][:30]
@@ -364,13 +374,23 @@ class LibraryStore:
                 if fp.startswith("gdrive://") or fp.startswith("cloud://pending") or Path(fp).exists():
                     self.tracks[tid] = TrackMetadata.from_dict(tdata)
 
-            self.liked_ids = [tid for tid in raw.get("liked_ids", []) if tid in self.tracks]
+            self.liked_ids = [
+                tid for tid in raw.get("liked_ids", [])
+                if (tid in self.tracks or str(tid).startswith("gd_"))
+                and tid not in deleted_set
+                and (not str(tid).startswith("gd_") or str(tid)[3:] not in deleted_set)
+            ]
             for pid, pdata in raw.get("playlists", {}).items():
                 pl = Playlist.from_dict(pdata)
                 desc_low = str(pl.description or "").lower()
                 if "cola de descargas" in desc_low or "en la nube" in desc_low:
                     pl.is_cloud = True
-                pl.track_ids = [tid for tid in pl.track_ids if tid in self.tracks]
+                pl.track_ids = [
+                    tid for tid in pl.track_ids
+                    if (tid in self.tracks or str(tid).startswith("gd_"))
+                    and tid not in deleted_set
+                    and (not str(tid).startswith("gd_") or str(tid)[3:] not in deleted_set)
+                ]
                 self.playlists[pid] = pl
 
             self.recent_ids = [tid for tid in raw.get("recent_ids", []) if tid in self.tracks][:30]

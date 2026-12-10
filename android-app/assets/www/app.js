@@ -3773,9 +3773,9 @@ function executeMoveTrackToPlaylist(track, destPl, sourcePlId) {
     }
   }
 
-  // Añadirla a la playlist destino si no estaba ya
+  // Añadirla a la playlist destino usando ID canónico gd_<driveId> si proviene de Drive
   if (!Array.isArray(destPl.trackIds)) destPl.trackIds = [];
-  const canonicalId = (track && track.driveId) ? track.driveId : track.id;
+  const canonicalId = (track && track.driveId) ? ("gd_" + String(track.driveId).replace(/^gd_/, "")) : track.id;
   if (!destPl.trackIds.some(tid => trackMatchesPlaylistId(track, tid))) {
     destPl.trackIds.push(canonicalId);
   }
@@ -5336,15 +5336,11 @@ function openAddToPlaylistModal(trackIdsOrId) {
   const container = document.getElementById("modalPlaylistChoices");
   container.innerHTML = "";
 
-  // Asegurar que tomamos las playlists vinculadas a la cuenta activa
-  if (userAccount && userAccount.email && accountsDb[userAccount.email] && Array.isArray(accountsDb[userAccount.email].playlists)) {
-    if (accountsDb[userAccount.email].playlists.length > 0) {
-      playlists = accountsDb[userAccount.email].playlists;
-    }
-  } else if (userAccount && Array.isArray(userAccount.playlists)) {
-    if (userAccount.playlists.length > 0) {
-      playlists = userAccount.playlists;
-    }
+  // Mantener siempre el arreglo `playlists` vivo en memoria (nunca sobrescribir con un snapshot viejo de accountsDb)
+  if (userAccount && userAccount.email && accountsDb[userAccount.email] && playlists.length === 0 && Array.isArray(accountsDb[userAccount.email].playlists) && accountsDb[userAccount.email].playlists.length > 0) {
+    playlists = accountsDb[userAccount.email].playlists;
+  } else if (userAccount && playlists.length === 0 && Array.isArray(userAccount.playlists) && userAccount.playlists.length > 0) {
+    playlists = userAccount.playlists;
   }
 
   const targetTrack = count === 1 ? tracks.find(t => t.id === targetIds[0] || t.driveId === targetIds[0]) : null;
@@ -5392,13 +5388,12 @@ function openAddToPlaylistModal(trackIdsOrId) {
         let addedCnt = 0;
         targetIds.forEach(id => {
           const trk = tracks.find(x => x.id === id || (x.driveId && x.driveId === id) || (x.altId && x.altId === id));
-          const canonicalId = (trk && trk.driveId) ? trk.driveId : id;
+          const canonicalId = (trk && trk.driveId)
+            ? ("gd_" + String(trk.driveId).replace(/^gd_/, ""))
+            : (trk && trk.id ? trk.id : id);
           if (!pl.trackIds.includes(canonicalId)) {
             pl.trackIds.push(canonicalId);
             addedCnt++;
-          }
-          if (trk && trk.id && !pl.trackIds.includes(trk.id)) {
-            pl.trackIds.push(trk.id);
           }
         });
         syncPlaylistsToAccountAndDrive(`✔ Añadida a «${pl.name}»`);
@@ -6141,6 +6136,8 @@ window.onCloudDatabaseFetched = function(jsonStr, fileId) {
       }
       if (userAccount && userAccount.email && accountsDb[userAccount.email]) {
         applyAccountRecordToState(accountsDb[userAccount.email]);
+        // Mantener accountsDb sincronizado con el resultado combinado para nunca perder canciones agregadas localmente
+        accountsDb[userAccount.email].playlists = playlists;
       }
       if (sharedCloudPls.length > 0 || (userAccount && userAccount.email && accountsDb[userAccount.email])) {
         savePersistentState();
@@ -6192,6 +6189,8 @@ async function pullCloudDatabaseFromDrive() {
       applyAccountRecordToState(payload);
       if (userAccount && userAccount.email && accountsDb[userAccount.email]) {
         applyAccountRecordToState(accountsDb[userAccount.email]);
+        // Mantener accountsDb sincronizado con el resultado combinado para nunca perder canciones agregadas localmente
+        accountsDb[userAccount.email].playlists = playlists;
       }
       savePersistentState();
       renderHomePlaylists();
@@ -6269,19 +6268,41 @@ async function syncCloudPlaylists() {
 
 async function uploadPlaylistsToDrive(existingFileId) {
   const driveTracksList = collectCurrentDriveTracksForAccount();
+  const serializedPlaylists = (playlists || []).map(pl => {
+    const rawIds = Array.isArray(pl.trackIds) ? pl.trackIds : (Array.isArray(pl.track_ids) ? pl.track_ids : []);
+    const cleanIds = Array.from(new Set(rawIds.map(id => String(id || "").trim()).filter(Boolean)));
+    return {
+      ...pl,
+      id: pl.id,
+      name: pl.name,
+      description: pl.desc || pl.description || "",
+      desc: pl.desc || pl.description || "",
+      trackIds: cleanIds,
+      track_ids: cleanIds,
+      isCloud: Boolean(pl.isCloud || pl.is_cloud),
+      is_cloud: Boolean(pl.isCloud || pl.is_cloud),
+    };
+  });
+
+  const activeAccountOnly = {};
+  const nowSec = Date.now() / 1000;
   if (userAccount && userAccount.email) {
-    accountsDb[userAccount.email] = {
+    const accObj = {
+      ...(accountsDb[userAccount.email] || {}),
       username: userAccount.username,
       email: userAccount.email,
       passwordHash: userAccount.passwordHash || userAccount.password_hash,
       password_hash: userAccount.password_hash || userAccount.passwordHash,
       updatedAt: Date.now(),
-      updated_at: Date.now(),
-      playlists: playlists,
+      updated_at: nowSec,
+      playlists: serializedPlaylists,
       likedIds: tracks.filter(t => t.liked).map(t => t.id),
       liked_ids: tracks.filter(t => t.liked).map(t => t.id),
       drive_tracks: driveTracksList
     };
+    accountsDb[userAccount.email] = accObj;
+    // CRÍTICO: enviar únicamente la cuenta activa para no sobrescribir cuentas de otros usuarios/dispositivos con copias viejas
+    activeAccountOnly[userAccount.email] = accObj;
   }
   savePersistentState();
 
@@ -6292,13 +6313,13 @@ async function uploadPlaylistsToDrive(existingFileId) {
     app: "MaoMusic",
     version: "2.0.0",
     updatedAt: Date.now(),
-    updated_at: Date.now(),
+    updated_at: nowSec,
     rootFolderId: rootId,
     root_folder_id: rootId,
     user: googleUserProfile,
     account: userAccount,
-    accounts: accountsDb,
-    playlists: playlists,
+    accounts: Object.keys(activeAccountOnly).length > 0 ? activeAccountOnly : {},
+    playlists: serializedPlaylists,
     likedIds: tracks.filter(t => t.liked).map(t => t.id),
     liked_ids: tracks.filter(t => t.liked).map(t => t.id),
     drive_tracks: driveTracksList,

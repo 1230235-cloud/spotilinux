@@ -476,19 +476,59 @@ function doPost(e) {
   }
 }
 
+function normalizeTsSec(v) {
+  var n = Number(v || 0);
+  if (!isFinite(n) || n <= 0) return 0;
+  return n > 1e11 ? (n / 1000.0) : n;
+}
+
 function mergeAccountOnServer(prevAcc, incAcc) {
+  prevAcc = prevAcc || {};
+  incAcc = incAcc || {};
+  var prevTs = normalizeTsSec(prevAcc.updated_at || prevAcc.updatedAt);
+  var incTs = normalizeTsSec(incAcc.updated_at || incAcc.updatedAt);
+  var incIsStale = (prevTs > 0 && incTs > 0 && incTs < prevTs);
+
   var merged = {};
   for (var k in prevAcc) merged[k] = prevAcc[k];
-  for (var k2 in incAcc) {
-    if (incAcc[k2] !== undefined && incAcc[k2] !== null) {
-      merged[k2] = incAcc[k2];
+  if (!incIsStale) {
+    for (var k2 in incAcc) {
+      if (incAcc[k2] !== undefined && incAcc[k2] !== null) {
+        merged[k2] = incAcc[k2];
+      }
     }
   }
   merged.password_hash = incAcc.password_hash || incAcc.passwordHash || prevAcc.password_hash || prevAcc.passwordHash || "";
   merged.recovery_key = incAcc.recovery_key || incAcc.recoveryKey || prevAcc.recovery_key || prevAcc.recoveryKey || "";
-  if (!Array.isArray(incAcc.playlists) && Array.isArray(prevAcc.playlists)) {
-    merged.playlists = prevAcc.playlists;
+
+  // Combinar playlists de forma no destructiva si la copia entrante es más antigua que la del servidor
+  var prevPls = Array.isArray(prevAcc.playlists) ? prevAcc.playlists : [];
+  var incPls = Array.isArray(incAcc.playlists) ? incAcc.playlists : [];
+  if (incIsStale && prevPls.length > 0) {
+    merged.playlists = prevPls;
+  } else if (incPls.length === 0 && prevPls.length > 0) {
+    merged.playlists = prevPls;
+  } else if (prevPls.length > 0 && incPls.length > 0) {
+    // Asegurar que no se pierdan playlists existentes si incPls viene incompleto
+    var byId = {};
+    var outPls = [];
+    incPls.forEach(function(p) {
+      if (!p || typeof p !== "object") return;
+      var pid = String(p.id || p.name || "");
+      byId[pid] = p;
+      outPls.push(p);
+    });
+    prevPls.forEach(function(pp) {
+      if (!pp || typeof pp !== "object") return;
+      var pid = String(pp.id || pp.name || "");
+      if (!byId[pid]) {
+        byId[pid] = pp;
+        outPls.push(pp);
+      }
+    });
+    merged.playlists = outPls;
   }
+
   if (!Array.isArray(incAcc.liked_ids) && !Array.isArray(incAcc.likedIds) && Array.isArray(prevAcc.liked_ids)) {
     merged.liked_ids = prevAcc.liked_ids;
   }

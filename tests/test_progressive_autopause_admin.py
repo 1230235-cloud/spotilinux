@@ -164,6 +164,35 @@ class TestProgressiveBootAutoPauseAndAdmin(unittest.TestCase):
         self.assertIn("Solo Mia", names)
         self.assertIn("Mix Anime Nube", names)
 
+    def test_storage_load_preserves_unhydrated_gd_track_ids_in_playlists(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            data_dir = base / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            (data_dir / "library.json").write_text(
+                json.dumps({
+                    "tracks": {},
+                    "liked_ids": ["gd_remote_liked_1"],
+                    "playlists": {
+                        "pl_user": {
+                            "id": "pl_user",
+                            "name": "Mao1",
+                            "description": "",
+                            "track_ids": ["gd_remote_song_1", "gd_remote_song_2"],
+                            "is_cloud": False,
+                        }
+                    },
+                }),
+                encoding="utf-8",
+            )
+            store = LibraryStore(base, defer_catalog_load=False)
+            self.assertEqual(store.playlists["pl_user"].track_ids, ["gd_remote_song_1", "gd_remote_song_2"])
+            self.assertEqual(store.liked_ids, ["gd_remote_liked_1"])
+
+            store2 = LibraryStore(base, defer_catalog_load=True)
+            snap = store2.build_catalog_snapshot_offthread()
+            self.assertEqual(snap["playlists"]["pl_user"].track_ids, ["gd_remote_song_1", "gd_remote_song_2"])
+
 
 if __name__ == "__main__":
     unittest.main()
