@@ -1506,7 +1506,9 @@ def upload_cloud_database(
     fid = config.folder_id or DEFAULT_ROOT_DRIVE_FOLDER_ID
     db_data["root_folder_id"] = fid
     local_db_path.parent.mkdir(parents=True, exist_ok=True)
-    json_bytes = json.dumps(db_data, indent=2, ensure_ascii=False).encode("utf-8")
+    raw_json_str = json.dumps(db_data, indent=2, ensure_ascii=False)
+    json_bytes = raw_json_str.encode("utf-8", errors="ignore")
+    clean_db_data = json.loads(json_bytes.decode("utf-8"))
     tmp_path = local_db_path.with_suffix(".tmp")
     tmp_path.write_bytes(json_bytes)
     tmp_path.replace(local_db_path)
@@ -1516,7 +1518,7 @@ def upload_cloud_database(
     try:
         r_drive = requests.post(
             DEFAULT_DRIVE_SERVER_URL,
-            json={"action": "sync_db", "db": db_data},
+            json={"action": "sync_db", "db": clean_db_data},
             timeout=15,
         )
         if r_drive.status_code in (200, 201, 302):
