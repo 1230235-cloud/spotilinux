@@ -1,17 +1,16 @@
 {
-  "versionCode": 40,
-  "versionName": "2.18.0",
+  "versionCode": 41,
+  "versionName": "2.18.1",
   "releaseDate": "2026-12-18",
   "minAndroidSdk": 24,
   "apkUrl": "https://raw.githubusercontent.com/1230235-cloud/spotilinux/main/dist/MaoMusic.apk",
   "desktop": {
-    "version": "2.18.0",
+    "version": "2.18.1",
     "gitRepo": "https://github.com/1230235-cloud/spotilinux.git",
     "updateCommand": "git pull origin main"
   },
   "changelog": [
-    "Inicio móvil ultrarrápido y limpio: se eliminaron Maomao bailando, barras de espectro, modos Normal/Libre y la captura FFT nativa en Android para dejar la pantalla principal enfocada solo en tus Playlists",
-    "Playlists en la Nube ocultas del Inicio: ahora solo aparecen al buscarlas en el buscador general o dentro de la sección Playlists",
-    "Carga estricta bajo demanda: Modo Cine/Vinilo, Video de Fondo y sincronización multi-dispositivo inician desactivados hasta activarlos manualmente, reduciendo al mínimo el tiempo de arranque y consumo de batería"
+    "Corrección crítica de arranque en móvil: se corrigió el error de referencia a maomaoCanvas/visCanvas eliminados que impedía cargar tus playlists y canciones al abrir la app",
+    "Inicio móvil limpio enfocado solo en Playlists y carga estricta bajo demanda"
   ]
 }

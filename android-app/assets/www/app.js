@@ -7155,9 +7155,9 @@ function cycleVisMode() {
 
 /* ---------------- LIENZOS ADAPTATIVOS, MOTOR RÍTMICO Y ANIMACIÓN 60 FPS ---------------- */
 const mmCanvas = document.getElementById("maomaoCanvas");
-const mmCtx = mmCanvas.getContext("2d");
+const mmCtx = mmCanvas ? mmCanvas.getContext("2d") : null;
 const vCanvas = document.getElementById("visCanvas");
-const vCtx = vCanvas.getContext("2d");
+const vCtx = vCanvas ? vCanvas.getContext("2d") : null;
 
 const NUM_SPEC_BARS = 28;
 let specBars = new Array(NUM_SPEC_BARS).fill(0);
