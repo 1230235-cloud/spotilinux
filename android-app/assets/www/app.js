@@ -62,8 +62,15 @@ let shuffleUpcomingQueue = [];
 let shuffleForwardStack = [];
 let shufflePlayedStack = shuffleHistoryStack;
 let shuffleUnplayedPool = shuffleUpcomingQueue;
-let sleepVinylEnabled = true;
-let sleepVinylVideoEnabled = true;
+let sleepVinylEnabled = false;
+let sleepVinylVideoEnabled = false;
+let userExplicitSleepVinyl = false;
+let userExplicitSleepVinylVideo = false;
+let userExplicitCrossDeviceSync = false;
+let _driveVideosLoaded = false;
+let _savedTracksVerifiedOnce = false;
+let _tracksDomDirty = true;
+let _globalSearchTimer = null;
 let currentPlayingVideoSource = "";
 let ytSearchResults = [];
 let pendingYtTargetTrack = null;
@@ -180,7 +187,7 @@ let tempSessionUploadedTrackId = null;
 let tempSessionCleanupTimer = null;
 
 /* CONTROL DE REPRODUCCIÓN MULTI-DISPOSITIVO (CONTINUAR EN OTRO CEL O PC) */
-let crossDeviceSyncEnabled = true;
+let crossDeviceSyncEnabled = false;
 let myDeviceId = localStorage.getItem("spotilinux_device_id");
 if (!myDeviceId) {
   myDeviceId = "sp_dev_" + Math.random().toString(36).substring(2, 9) + Date.now().toString(36);
@@ -615,17 +622,36 @@ function removeCustomFilterRule(idx) {
 /* ========================================================================= */
 /* CONTROL DE REPRODUCCIÓN MULTI-DISPOSITIVO (CONTINUAR EN OTRO CEL O PC)     */
 /* ========================================================================= */
+function startCrossDevicePollingIfNeeded() {
+  if (!crossDeviceSyncEnabled || !userAccount || !userAccount.email) return;
+  if (!crossDevicePollTimer) {
+    crossDevicePollTimer = setInterval(() => {
+      if (document.hidden || !crossDeviceSyncEnabled) return;
+      checkRemoteTempPlaybackSession();
+      if (isPlaying && navigator.onLine) {
+        broadcastPlaybackSession(false);
+      }
+    }, 20000);
+  }
+}
+
 function toggleCrossDeviceSyncSetting() {
   const chk = document.getElementById("chkCrossDeviceSync");
   if (!chk) return;
   crossDeviceSyncEnabled = chk.checked;
+  userExplicitCrossDeviceSync = true;
   savePersistentState();
   if (crossDeviceSyncEnabled) {
     showToast("Vincular reproducción: ACTIVADO 📲");
+    startCrossDevicePollingIfNeeded();
     broadcastPlaybackSession(true);
-    checkRemotePlaybackSession(false);
+    checkRemoteTempPlaybackSession();
   } else {
     showToast("Vincular reproducción: Desactivado");
+    if (crossDevicePollTimer) {
+      clearInterval(crossDevicePollTimer);
+      crossDevicePollTimer = null;
+    }
     dismissRemoteSessionBanner();
   }
 }
@@ -1109,6 +1135,9 @@ function savePersistentState() {
     sleepVinylEnabled,
     sleepVinylVideoEnabled,
     crossDeviceSyncEnabled,
+    userExplicitSleepVinyl,
+    userExplicitSleepVinylVideo,
+    userExplicitCrossDeviceSync,
     deviceFilterConfig,
     playlistFilterConfig,
     appVisualMode,
@@ -1217,20 +1246,29 @@ function loadPersistentState() {
           audio.loop = (repeatMode === "one");
         }
       }
-      if (typeof st.sleepVinylEnabled === "boolean") {
+      if (st.userExplicitSleepVinyl === true && typeof st.sleepVinylEnabled === "boolean") {
+        userExplicitSleepVinyl = true;
         sleepVinylEnabled = st.sleepVinylEnabled;
+      } else {
+        sleepVinylEnabled = false;
       }
       const chkVinyl = document.getElementById("chkSleepVinyl");
       if (chkVinyl) chkVinyl.checked = sleepVinylEnabled;
 
-      if (typeof st.sleepVinylVideoEnabled === "boolean") {
+      if (st.userExplicitSleepVinylVideo === true && typeof st.sleepVinylVideoEnabled === "boolean") {
+        userExplicitSleepVinylVideo = true;
         sleepVinylVideoEnabled = st.sleepVinylVideoEnabled;
+      } else {
+        sleepVinylVideoEnabled = false;
       }
       const chkVideo = document.getElementById("chkSleepVinylVideo");
       if (chkVideo) chkVideo.checked = sleepVinylVideoEnabled;
 
-      if (typeof st.crossDeviceSyncEnabled === "boolean") {
+      if (st.userExplicitCrossDeviceSync === true && typeof st.crossDeviceSyncEnabled === "boolean") {
+        userExplicitCrossDeviceSync = true;
         crossDeviceSyncEnabled = st.crossDeviceSyncEnabled;
+      } else {
+        crossDeviceSyncEnabled = false;
       }
       const chkSync = document.getElementById("chkCrossDeviceSync");
       if (chkSync) chkSync.checked = crossDeviceSyncEnabled;
@@ -1279,14 +1317,12 @@ function loadPersistentState() {
     } catch (_e) {}
   }
 
-  // Verificar sesión en otro dispositivo al iniciar (archivo temporal 30s + 10min TTL)
-  setTimeout(() => {
-    checkRemoteTempPlaybackSession();
-  }, 1800);
-  if (!crossDevicePollTimer) {
-    crossDevicePollTimer = setInterval(() => {
+  // Verificar sesión en otro dispositivo únicamente si el usuario activó la vinculación multi-dispositivo
+  if (crossDeviceSyncEnabled && userAccount && userAccount.email) {
+    setTimeout(() => {
       checkRemoteTempPlaybackSession();
-    }, 20000);
+    }, 2500);
+    startCrossDevicePollingIfNeeded();
   }
 }
 
@@ -1836,6 +1872,7 @@ function toggleSleepVinylSetting() {
   const chk = document.getElementById("chkSleepVinyl");
   if (!chk) return;
   sleepVinylEnabled = chk.checked;
+  userExplicitSleepVinyl = true;
   savePersistentState();
   if (sleepVinylEnabled) {
     showToast("Modo Suspensión (Vinilo): ACTIVADO 💿");
@@ -2080,6 +2117,22 @@ function findMatchingVideo(track) {
   return bestVideo;
 }
 
+async function ensureDriveVideosLoaded() {
+  if (_driveVideosLoaded || !sleepVinylVideoEnabled) return;
+  _driveVideosLoaded = true;
+  try {
+    const vRes = await fetch(DEFAULT_DRIVE_SERVER_URL + "?action=list_videos");
+    if (vRes.ok) {
+      const vData = await vRes.json();
+      if (vData.files && Array.isArray(vData.files)) {
+        window.onPublicDriveVideosFetched(vData.files);
+      }
+    }
+  } catch (_ve) {
+    _driveVideosLoaded = false;
+  }
+}
+
 function toggleSleepVinylVideoSetting(e) {
   if (e && e.stopPropagation) e.stopPropagation();
   const chk = document.getElementById("chkSleepVinylVideo");
@@ -2089,10 +2142,11 @@ function toggleSleepVinylVideoSetting(e) {
     sleepVinylVideoEnabled = !sleepVinylVideoEnabled;
     if (chk) chk.checked = sleepVinylVideoEnabled;
   }
+  userExplicitSleepVinylVideo = true;
   savePersistentState();
   if (sleepVinylVideoEnabled) {
     showToast("🎬 Video de fondo en reposo: ACTIVADO");
-    updateVinylStandbyVideo();
+    ensureDriveVideosLoaded().then(() => updateVinylStandbyVideo());
   } else {
     showToast("Video de fondo en reposo: Desactivado");
     stopVinylStandbyVideo();
@@ -3102,23 +3156,15 @@ function escapeHtml(str) {
 }
 
 function initFullPlayer() {
-  if (!fullMmCanvas) {
-    fullMmCanvas = document.getElementById("fullMaomaoCanvas");
-    if (fullMmCanvas) fullMmCtx = fullMmCanvas.getContext("2d");
-  }
-  if (!fullVCanvas) {
-    fullVCanvas = document.getElementById("fullVisCanvas");
-    if (fullVCanvas) fullVCtx = fullVCanvas.getContext("2d");
-  }
+  // Sin canvas de Maomao ni barras de espectro en móvil
 }
 
 function openFullPlayer() {
-  initFullPlayer();
   isFullPlayerOpen = true;
   const overlay = document.getElementById("fullPlayerView");
   if (overlay) overlay.classList.add("open");
   updateFullPlayerUI();
-  setTimeout(syncCanvasDimensions, 80);
+  renderFullPlayerPlaylist();
 }
 
 function closeFullPlayer() {
@@ -3360,8 +3406,32 @@ let isMultiSelectMode = false;
 let multiPickerSelectedIds = new Set();
 
 /* ---------------- RENDERIZADO DE CANCIONES Y ACCIONES ---------------- */
+function handleGlobalSearchInput(val) {
+  const q = String(val || "").trim();
+  if (q.length > 0) {
+    const homePane = document.getElementById("tab-home");
+    if (homePane && homePane.classList.contains("active")) {
+      switchTab("songs");
+      if (activeFilter !== "all" && activeFilter !== "playlists_section") {
+        setFilter("all");
+      }
+    }
+  }
+  if (_globalSearchTimer) clearTimeout(_globalSearchTimer);
+  _globalSearchTimer = setTimeout(() => {
+    renderTracks(true);
+  }, 120);
+}
+
 function getFilteredTracks() {
   const q = (document.getElementById("searchInput").value || "").toLowerCase().trim();
+  const matchingPlIds = q
+    ? new Set(
+        playlists
+          .filter(pl => pl && pl.name && pl.name.toLowerCase().includes(q))
+          .flatMap(pl => Array.isArray(pl.trackIds) ? pl.trackIds : [])
+      )
+    : null;
   return tracks.filter(t => {
     if (!t) return false;
     if (typeof isTrackHidden === "function" && isTrackHidden(t)) return false;
@@ -3389,7 +3459,8 @@ function getFilteredTracks() {
       const title = (t.title || "").toLowerCase();
       const artist = (t.artist || "").toLowerCase();
       const album = (t.album || "").toLowerCase();
-      if (!title.includes(q) && !artist.includes(q) && !album.includes(q)) return false;
+      const inMatchedPl = matchingPlIds && matchingPlIds.size > 0 && Array.from(matchingPlIds).some(tid => trackMatchesPlaylistId(t, tid));
+      if (!title.includes(q) && !artist.includes(q) && !album.includes(q) && !inMatchedPl) return false;
     }
     return true;
   });
@@ -4422,9 +4493,47 @@ function renderTracks(forceRebuild = false) {
     return;
   }
   lastRenderedTracksCacheKey = currentKey;
+  _tracksDomDirty = false;
   listEl.innerHTML = "";
 
-  if (filtered.length === 0) {
+  // En búsqueda general, mostrar primero las Playlists (incluidas las de la Nube) que coincidan con el término
+  const matchingPlaylists = (searchQ && activeFilter === "all")
+    ? playlists.filter(pl => pl && pl.name && pl.name.toLowerCase().includes(searchQ))
+    : [];
+
+  if (matchingPlaylists.length > 0) {
+    const plFrag = document.createDocumentFragment();
+    const hdr = document.createElement("div");
+    hdr.style.cssText = "font-size:11px; font-weight:800; color:#1ed760; letter-spacing:0.6px; padding:4px 2px 6px;";
+    hdr.textContent = `PLAYLISTS ENCONTRADAS (${matchingPlaylists.length})`;
+    plFrag.appendChild(hdr);
+
+    matchingPlaylists.forEach(pl => {
+      const plTracks = getPlaylistTracks(pl);
+      const isCloudPl = Boolean(pl.isCloud || pl.is_cloud);
+      const row = document.createElement("div");
+      row.className = "pl-section-group-header";
+      row.style.cursor = "pointer";
+      row.onclick = () => openPlaylistDetailModal(pl.id);
+      row.innerHTML = `
+        <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
+          <div style="color:var(--green-bright); font-size:16px;">${isCloudPl ? "☁️" : "🎵"}</div>
+          <div style="min-width:0;">
+            <div class="pl-section-group-title" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(pl.name)}</div>
+            <div class="pl-section-group-sub">${isCloudPl ? "Playlist en la Nube • " : ""}${plTracks.length} canciones</div>
+          </div>
+        </div>
+        <div style="display:flex; gap:6px; flex-shrink:0;" onclick="event.stopPropagation()">
+          <button class="pl-dark-pill-sm active" onclick="playPlaylistDirect('${pl.id}')" title="Reproducir">${ICONS.play}</button>
+          <button class="pl-dark-pill-sm" onclick="openPlaylistDetailModal('${pl.id}')" title="Abrir">Abrir</button>
+        </div>
+      `;
+      plFrag.appendChild(row);
+    });
+    listEl.appendChild(plFrag);
+  }
+
+  if (filtered.length === 0 && matchingPlaylists.length === 0) {
     const emptyDiv = document.createElement("div");
     emptyDiv.style.cssText = "text-align:center; padding:45px 20px; color:#888; font-size:13px;";
     emptyDiv.innerHTML = `
@@ -4498,9 +4607,8 @@ function renderHomePlaylists() {
   `;
   grid.appendChild(likedCard);
 
-  // 2. Playlists del usuario
-  const localPls = playlists.filter(p => !p.isCloud);
-  const cloudPls = playlists.filter(p => p.isCloud);
+  // 2. Solo playlists locales del usuario en Inicio (las de la nube se muestran en Buscador General y Sección Playlists)
+  const localPls = playlists.filter(p => !p.isCloud && !p.is_cloud);
 
   localPls.forEach(pl => {
     const card = document.createElement("div");
@@ -4509,7 +4617,7 @@ function renderHomePlaylists() {
     card.onclick = () => openPlaylistDetailModal(pl.id);
     const cov = getPlaylistCoverUrl(pl);
     const coverHtml = cov
-      ? `<div style="width:100%; height:90px; border-radius:10px; overflow:hidden; margin-bottom:8px; background:#14141c;"><img src="${cov}" style="width:100%; height:100%; object-fit:cover;" /></div>`
+      ? `<div style="width:100%; height:90px; border-radius:10px; overflow:hidden; margin-bottom:8px; background:#14141c;"><img src="${cov}" loading="lazy" decoding="async" style="width:100%; height:100%; object-fit:cover;" /></div>`
       : `<div style="margin: 10px 0 4px; color: var(--green-bright); display: flex;">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
         </div>`;
@@ -4524,38 +4632,6 @@ function renderHomePlaylists() {
     `;
     grid.appendChild(card);
   });
-
-  if (cloudPls.length > 0) {
-    const cloudSecHeader = document.createElement("div");
-    cloudSecHeader.style.cssText = "grid-column: 1 / -1; margin-top: 14px; margin-bottom: 2px; font-size: 13px; font-weight: 800; color: #1ed760; display: flex; align-items: center; gap: 6px;";
-    cloudSecHeader.innerHTML = `<span>☁️</span> <span>Playlists en la Nube (Importadas)</span>`;
-    grid.appendChild(cloudSecHeader);
-
-    cloudPls.forEach(pl => {
-      const card = document.createElement("div");
-      card.className = "playlist-card";
-      card.style.border = "1px solid rgba(30, 215, 96, 0.28)";
-      const plTracks = getPlaylistTracks(pl);
-      card.onclick = () => openPlaylistDetailModal(pl.id);
-      const cov = getPlaylistCoverUrl(pl);
-      const coverHtml = cov
-        ? `<div style="width:100%; height:90px; border-radius:10px; overflow:hidden; margin-bottom:8px; background:#14141c;"><img src="${cov}" style="width:100%; height:100%; object-fit:cover;" /></div>`
-        : `<div style="margin: 10px 0 4px; color: var(--green-bright); display: flex;">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
-          </div>`;
-      card.innerHTML = `
-        <div class="playlist-card-badge" style="background:#1ed760; color:#000;">EN LA NUBE ☁️</div>
-        ${coverHtml}
-        <div class="playlist-card-title">${escapeHtml(pl.name)}</div>
-        <div class="playlist-card-sub">${plTracks.length} canciones • Toca para descargar</div>
-        <button class="playlist-card-shuffle-btn" onclick="event.stopPropagation(); playPlaylistShuffle('${pl.id}')" title="Reproducir en aleatorio">
-          ${ICONS.shuffle}
-        </button>
-        <div class="playlist-card-play-btn" onclick="event.stopPropagation(); playPlaylistDirect('${pl.id}')" title="Reproducir">${ICONS.play}</div>
-      `;
-      grid.appendChild(card);
-    });
-  }
 }
 
 function playPlaylistDirect(plId) {
@@ -6657,15 +6733,10 @@ async function autoDiscoverDriveMusic() {
         }
       }
     } catch (_e) {}
-    try {
-      const vRes = await fetch(DEFAULT_DRIVE_SERVER_URL + "?action=list_videos");
-      if (vRes.ok) {
-        const vData = await vRes.json();
-        if (vData.files && Array.isArray(vData.files)) {
-          window.onPublicDriveVideosFetched(vData.files);
-        }
-      }
-    } catch (_ve) {}
+    // Los videos de Drive solo se cargan bajo demanda si el usuario activó el video de fondo
+    if (sleepVinylVideoEnabled) {
+      await ensureDriveVideosLoaded();
+    }
     return;
   }
 
@@ -7014,6 +7085,10 @@ function renderSongsPlaylistsMenuBar() {
 
 function setFilter(flt) {
   activeFilter = flt;
+  if (flt === "saved" && !_savedTracksVerifiedOnce) {
+    _savedTracksVerifiedOnce = true;
+    try { verifyAndHealDownloadedTracks(false); } catch (_e) {}
+  }
   ["all", "saved", "liked", "cloud"].forEach(k => {
     const el = document.getElementById("flt-" + k);
     if (el) el.classList.toggle("active", k === flt);
@@ -7949,42 +8024,29 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  // Etapa 0 (Crítica): cargar estado mínimo y pintar la interfaz de inmediato
+  // Etapa 0 (Crítica): cargar estado mínimo y pintar solo Inicio (Playlists) de inmediato
   try { loadPersistentState(); } catch(e){ console.error("Init loadPersistentState error:", e); }
-  try { initFullPlayer(); } catch(e){ console.error("Init initFullPlayer error:", e); }
   try { renderHomePlaylists(); } catch(e){ console.error("Init renderHomePlaylists error:", e); }
   try { updateAccountUI(); } catch(e){ console.error("Init updateAccountUI error:", e); }
   try { updateShuffleUI(); } catch(e){ console.error("Init updateShuffleUI error:", e); }
   try { updateRepeatUI(); } catch(e){ console.error("Init updateRepeatUI error:", e); }
-  try { updateFullPlayerUI(); } catch(e){ console.error("Init updateFullPlayerUI error:", e); }
   try { updateSideMenuProfile(); } catch(e){ console.error("Init updateSideMenuProfile error:", e); }
 
-  // Etapa 1 (Progresiva): hidratar lista de pistas, canvas y verificación de descargas tras primer pintado
-  requestAnimationFrame(() => {
-    try { renderTracks(); } catch(e){ console.error("Init renderTracks error:", e); }
-    try { syncCanvasDimensions(); } catch(e){ console.error("Init syncCanvasDimensions error:", e); }
-    try { animateLoop(); } catch(e){ console.error("Init animateLoop error:", e); }
-  });
-
-  setTimeout(() => {
-    try { verifyAndHealDownloadedTracks(false); } catch(e){ console.error("Init verifyAndHealDownloadedTracks error:", e); }
-  }, 450);
-
-  // Etapa 2 (Diferida): sincronización de base de datos en la nube y catálogo Drive
+  // Etapa 1 y 2 (Diferidas bajo demanda): no bloquear el arranque si ya existen canciones en caché local
+  const hasCachedLibrary = tracks.length > 0;
   setTimeout(() => {
     pullCloudDatabaseFromDrive();
-  }, 900);
+  }, hasCachedLibrary ? 1800 : 600);
 
-  // Escanear automáticamente la carpeta «Musica» del Drive compartido 1EE6aiD_NRvUMf8yyXHAvF2Z3RUCjEpTT
   setTimeout(() => {
     const hasToken = Boolean(document.getElementById("gdToken").value.trim());
     if (hasToken) {
       fetchGoogleUserProfile();
       syncCloudPlaylists();
-    } else {
+    } else if (!hasCachedLibrary) {
       autoDiscoverDriveMusic();
     }
-  }, 1450);
+  }, hasCachedLibrary ? 3200 : 1100);
 
   const vLbl = document.getElementById("smAppVersionLabel");
   if (vLbl) vLbl.textContent = `Versión actual: v${getInstalledAppVersionName()} (GitHub)`;

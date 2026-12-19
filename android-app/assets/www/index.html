@@ -35,16 +35,6 @@
       <div class="logo-dot"></div>
       <div class="logo-title">MaoMusic</div>
     </div>
-    <div class="stage-mode-switcher" role="group" aria-label="Modo de Escenario">
-      <button class="pl-dark-pill-sm active" id="btnModeDark" onclick="setAppVisualMode('dark')" title="Modo Normal (Maomao + Espectro)">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
-        <span>Normal</span>
-      </button>
-      <button class="pl-dark-pill-sm" id="btnModeFree" onclick="setAppVisualMode('free')" title="Modo Libre (Solo Barras de Espectro)">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
-        <span>Libre</span>
-      </button>
-    </div>
     <button class="top-menu-btn" onclick="toggleSideMenu()" id="btnTopMenu" title="Menú y Cuenta">
       <div class="top-menu-avatar" id="topMenuAvatar">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
@@ -258,7 +248,7 @@
           <div class="sm-item-sub">Disco giratorio con carátula en reposo OLED</div>
         </div>
         <label class="custom-switch-label" title="Activar/Desactivar disco de vinilo en reposo">
-          <input type="checkbox" id="chkSleepVinyl" checked onchange="toggleSleepVinylSetting()" />
+          <input type="checkbox" id="chkSleepVinyl" onchange="toggleSleepVinylSetting()" />
           <span class="custom-switch-slider"></span>
         </label>
       </div>
@@ -268,7 +258,7 @@
           <div class="sm-item-sub">Reproducir video o clip detrás del vinilo</div>
         </div>
         <label class="custom-switch-label" title="Activar/Desactivar video de fondo en reposo">
-          <input type="checkbox" id="chkSleepVinylVideo" checked onchange="toggleSleepVinylVideoSetting()" />
+          <input type="checkbox" id="chkSleepVinylVideo" onchange="toggleSleepVinylVideoSetting()" />
           <span class="custom-switch-slider"></span>
         </label>
       </div>
@@ -282,14 +272,6 @@
         </div>
       </button>
 
-      <!-- Estilo de Baile de Maomao -->
-      <div class="sm-section-label">PASO DE BAILE DE MAOMAO</div>
-      <div class="sm-dance-row">
-        <button class="sm-dance-chip active" id="btnDance0" onclick="setMaomaoDanceStyle(0)">Imperial</button>
-        <button class="sm-dance-chip" id="btnDance1" onclick="setMaomaoDanceStyle(1)">Hierbas 🌿</button>
-        <button class="sm-dance-chip" id="btnDance2" onclick="setMaomaoDanceStyle(2)">Neko :3 🐾</button>
-      </div>
-
       <!-- Sincronización Multi-Dispositivo -->
       <div class="sm-section-label">SINCRONIZACIÓN MULTI-DISPOSITIVO</div>
       <div class="sm-switch-row">
@@ -298,7 +280,7 @@
           <div class="sm-item-sub">Continuar la misma canción al abrir otro cel o PC</div>
         </div>
         <label class="custom-switch-label" title="Activar/Desactivar sincronización de reproducción">
-          <input type="checkbox" id="chkCrossDeviceSync" checked onchange="toggleCrossDeviceSyncSetting()" />
+          <input type="checkbox" id="chkCrossDeviceSync" onchange="toggleCrossDeviceSyncSetting()" />
           <span class="custom-switch-slider"></span>
         </label>
       </div>
@@ -327,32 +309,15 @@
     </div>
   </div>
 
-  <!-- Cuerpo principal adaptable -->
+  <!-- Cuerpo principal adaptable (Inicio limpio enfocado solo en Playlists) -->
   <div class="workspace-body">
-
-    <!-- Escenario de Maomao + Espectro -->
-    <div class="stage-pane">
-      <div class="stage-card" onclick="openFullPlayer()" title="Toca para ver a Maomao en grande a pantalla completa">
-        <div class="stage-top" onclick="event.stopPropagation()">
-          <span class="stage-label">MAOMAO EN VIVO</span>
-          <div style="display:flex; gap:6px; align-items:center;">
-            <button class="fp-chip-btn" onclick="cycleMaomaoStyle()" id="lblDanceStyleBtn">Paso 🐾</button>
-            <button class="fp-chip-btn active" onclick="openFullPlayer()" title="Abrir en pantalla completa">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
-            </button>
-          </div>
-        </div>
-        <canvas id="maomaoCanvas" width="360" height="175" onclick="event.stopPropagation(); cycleMaomaoStyle()"></canvas>
-        <canvas id="visCanvas" width="360" height="56" onclick="event.stopPropagation(); cycleVisMode()"></canvas>
-      </div>
-    </div>
 
     <!-- Buscador Limpio + Pestañas -->
     <div class="content-pane">
       <div class="search-row">
         <div class="search-wrapper">
           <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <input type="text" id="searchInput" class="search-input" placeholder="Buscar canciones o playlists..." oninput="renderTracks()" />
+          <input type="text" id="searchInput" class="search-input" placeholder="Buscar canciones o playlists..." oninput="handleGlobalSearchInput(this.value)" />
         </div>
         <input type="file" id="filePicker" accept="audio/*" multiple style="display:none" onchange="importLocalFiles(event)" />
       </div>
@@ -1129,7 +1094,7 @@
     </div>
   </div>
 
-  <!-- REPRODUCTOR DE PANTALLA COMPLETA ESTILO SPOTIFY (CON MAOMAO EN GRANDE Y PLAYLIST DESPLEGABLE) -->
+  <!-- REPRODUCTOR DE PANTALLA COMPLETA LIMPIO (CARÁTULA + METADATOS + PLAYLIST) -->
   <div id="fullPlayerView" class="full-player-overlay">
     <!-- Barra superior de cabecera -->
     <div class="fp-header">
@@ -1144,73 +1109,35 @@
         <button class="fp-icon-btn" onclick="enterVinylStandbyMode()" title="Modo Suspensión (Disco de Vinilo)">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="6" stroke-dasharray="2 2"/></svg>
         </button>
-        <button class="fp-icon-btn" id="fpBtnQueueToggle" onclick="toggleFullPlayerViewMode()" title="Alternar Playlist / Maomao">
-          <svg id="fpQueueIcon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="3.5" cy="6" r="1.5" fill="currentColor"/><circle cx="3.5" cy="12" r="1.5" fill="currentColor"/><circle cx="3.5" cy="18" r="1.5" fill="currentColor"/></svg>
-        </button>
       </div>
     </div>
 
-    <!-- Selector de vista tipo pill: [ Visualizador Maomao ]  [ Playlist Completa ] -->
-    <div class="fp-segmented-tabs">
-      <button class="fp-tab-btn active" id="fpTabVisualizer" onclick="setFullPlayerTab('visualizer')">Visualizador Maomao</button>
-      <button class="fp-tab-btn" id="fpTabPlaylist" onclick="setFullPlayerTab('playlist')">Playlist Completa</button>
-    </div>
-
-    <!-- CONTENEDOR CON SCROLL DE LAS VISTAS (VISUALIZADOR O PLAYLIST) -->
+    <!-- CONTENEDOR PRINCIPAL: METADATOS + PLAYLIST ACTIVA -->
     <div class="fp-scroll-body" style="flex:1; min-height:0; display:flex; flex-direction:column; overflow:hidden;">
-      <!-- SECCIÓN 1: VISTA DE MAOMAO Y ESPECTRO EN GRANDE -->
-      <div id="fpVisualizerPane" class="fp-content-pane active">
-        <div class="fp-stage-card">
-          <div class="fp-stage-top">
-            <div class="fp-pill-badge" onclick="cycleMaomaoStyle()" id="fpMaomaoStyleBadge">🌿 <span id="fpLblDanceStyle">Imperial</span></div>
-            <div style="display:flex; gap:6px;">
-              <button class="fp-chip-btn" onclick="cycleVisMode()">Modo FFT 📊</button>
-              <span class="fp-pill-badge" id="fpBpmBadge">♩ 112 BPM</span>
-            </div>
-          </div>
-          <!-- Canvas de Maomao en grande -->
-          <canvas id="fullMaomaoCanvas" width="400" height="250" onclick="cycleMaomaoStyle()"></canvas>
-          <!-- Canvas de Ondas reactivas debajo de Maomao -->
-          <canvas id="fullVisCanvas" width="400" height="65" onclick="cycleVisMode()"></canvas>
-        </div>
-
-        <div class="fp-visualizer-right">
-          <!-- Datos de la canción: Título grande, Artista y Corazón -->
-          <div class="fp-meta-card">
-            <div class="fp-meta-left">
-              <div class="fp-title" id="fpTitle">Midnight Horizon</div>
-              <div class="fp-artist" id="fpArtist">Neon Pulse • Synthwave</div>
-              <div class="badge-playlist" id="fpTrackPlaylist" style="display:none; margin-top:5px;">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
-                <span id="fpTrackPlaylistText">Playlist</span>
-              </div>
-            </div>
-            <button class="fp-like-btn" id="fpLikeBtn" onclick="toggleCurrentTrackLike()" title="Me gusta">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
-            </button>
-          </div>
-
-          <!-- Botón para desplegar la playlist -->
-          <div style="display:flex; justify-content:center; margin-top:6px;">
-            <button class="fp-pill-action-btn" onclick="setFullPlayerTab('playlist')">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="3.5" cy="6" r="1.5" fill="currentColor"/><circle cx="3.5" cy="12" r="1.5" fill="currentColor"/><circle cx="3.5" cy="18" r="1.5" fill="currentColor"/></svg>
-              <span>Ver Playlist Completa</span>
-              <span id="fpPlaylistCountBadge" style="opacity:0.75; font-size:11px;">(0 canciones)</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <!-- SECCIÓN 2: VISTA DE LA PLAYLIST DESPLEGADA EN TODA LA PANTALLA -->
-      <div id="fpPlaylistPane" class="fp-content-pane">
+      <div id="fpPlaylistPane" class="fp-content-pane active">
         <div class="fp-pl-header-box">
           <div class="fp-pl-cover-art" id="fpPlCoverArt">
             <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
           </div>
           <div class="fp-pl-info">
             <span class="fp-pill-badge" id="fpPlBadge">PLAYLIST</span>
-            <h2 class="fp-pl-title" id="fpPlName">Night Drive &amp; Synthwave</h2>
-            <p class="fp-pl-sub" id="fpPlDetails">6 canciones • Sintetizadores retro</p>
+            <h2 class="fp-pl-title" id="fpPlName">Biblioteca</h2>
+            <p class="fp-pl-sub" id="fpPlDetails">0 canciones</p>
+          </div>
+          <button class="fp-like-btn" id="fpLikeBtn" onclick="toggleCurrentTrackLike()" title="Me gusta">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+          </button>
+        </div>
+
+        <!-- Datos de la canción actual -->
+        <div class="fp-meta-card" style="margin-bottom:8px;">
+          <div class="fp-meta-left">
+            <div class="fp-title" id="fpTitle">MaoMusic</div>
+            <div class="fp-artist" id="fpArtist">Selecciona una canción</div>
+            <div class="badge-playlist" id="fpTrackPlaylist" style="display:none; margin-top:5px;">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+              <span id="fpTrackPlaylistText">Playlist</span>
+            </div>
           </div>
         </div>
 
@@ -1234,7 +1161,6 @@
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
             <span>Añadir</span>
           </button>
-          <button class="fp-chip-btn" onclick="setFullPlayerTab('visualizer')">Ver Maomao 🌿</button>
         </div>
 
         <!-- Lista completa de canciones con indicador de reproducción -->
@@ -1246,14 +1172,6 @@
 
     <!-- CONTROLES PERSISTENTES FIJOS EN LA PARTE INFERIOR (SIEMPRE VISIBLES EN PANTALLA COMPLETA) -->
     <div class="fp-bottom-controls-bar">
-      <!-- Fila informativa compacta cuando se está viendo la lista de canciones de la Playlist -->
-      <div id="fpMiniTrackRow" style="display:none; align-items:center; justify-content:space-between; margin-bottom:5px; padding:0 4px;">
-        <div style="display:flex; align-items:baseline; overflow:hidden; min-width:0; gap:6px;">
-          <span id="fpMiniTitle" style="font-size:13px; font-weight:800; color:#fff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">-</span>
-          <span id="fpMiniArtist" style="font-size:11px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">-</span>
-        </div>
-        <button class="fp-chip-btn" style="padding:2px 8px; font-size:10px; flex-shrink:0;" onclick="setFullPlayerTab('visualizer')">Ver Maomao 🌿</button>
-      </div>
 
       <!-- Barra de progreso / seekbar -->
       <div class="fp-seek-container" style="margin-bottom:6px;">

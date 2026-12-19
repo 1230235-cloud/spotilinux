@@ -263,7 +263,7 @@ class VinylStandbyOverlay(QFrame):
         super().__init__(parent)
         self.base_dir = Path(base_dir).resolve()
         self.setObjectName("VinylStandbyOverlay")
-        self.video_enabled: bool = True
+        self.video_enabled: bool = False
         self._current_video_path: Optional[str] = None
         self._hue: float = 145.0
 
@@ -289,9 +289,9 @@ class VinylStandbyOverlay(QFrame):
         self.lbl_clock.setObjectName("VinylClock")
         self.lbl_clock.setStyleSheet("color: #FFFFFF; font-size: 20px; font-weight: 800; letter-spacing: 1.5px;")
 
-        self.btn_toggle_video = QPushButton(" Video: ON", self)
+        self.btn_toggle_video = QPushButton(" Video: OFF", self)
         self.btn_toggle_video.setObjectName("ActionChipButton")
-        self.btn_toggle_video.setIcon(icons.get_icon("video", "#e4e4ec", 14))
+        self.btn_toggle_video.setIcon(icons.get_icon("video", "#a6a6b4", 14))
         self.btn_toggle_video.setIconSize(QSize(14, 14))
         self.btn_toggle_video.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_toggle_video.clicked.connect(self._on_toggle_video)

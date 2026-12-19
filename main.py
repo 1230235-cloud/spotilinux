@@ -1931,7 +1931,8 @@ class SpotiLinuxWindow(QMainWindow):
         self._cross_device_poll_timer = QTimer(self)
         self._cross_device_poll_timer.setInterval(20000)
         self._cross_device_poll_timer.timeout.connect(self._check_remote_playback_session)
-        self._cross_device_poll_timer.start()
+        if self.store.user_account.get("email"):
+            self._cross_device_poll_timer.start()
 
         # Etapa 1 (inmediatamente tras pintar ventana): hidratar catálogo completo en hilo de fondo
         QTimer.singleShot(15, self._start_progressive_bootstrap)
@@ -1964,7 +1965,7 @@ class SpotiLinuxWindow(QMainWindow):
         self._update_admin_ui_visibility()
 
     def _deferred_queue_bootstrap(self) -> None:
-        """Etapa 2: reconciliación de cola, deduplicación y arranque del runner sin frenar el inicio."""
+        """Etapa 2: reconciliación de cola y arranque del runner bajo demanda (solo si hay descargas pendientes)."""
         try:
             if self.store._catalog_loaded:
                 self._reconcile_completed_queue_playlists()
@@ -1972,7 +1973,9 @@ class SpotiLinuxWindow(QMainWindow):
         except Exception:
             pass
         try:
-            self.queue_runner.start()
+            pending = self.download_queue.list(status="pending")
+            if pending:
+                self.queue_runner.start()
             self._update_download_badge()
         except Exception:
             pass
@@ -2121,9 +2124,8 @@ class SpotiLinuxWindow(QMainWindow):
         root_layout.addLayout(panels_row, stretch=1)
         self._build_bottom_player_bar(root_layout)
 
-        # Overlay de tocadiscos de vinilo giratorio y video de fondo (Modo Reposo)
-        self.vinyl_overlay = VinylStandbyOverlay(self.base_dir, self)
-        self.vinyl_overlay.setVisible(False)
+        # Overlay de tocadiscos de vinilo y video de fondo: creado bajo demanda al abrirlo
+        self.vinyl_overlay: Optional[VinylStandbyOverlay] = None
 
     def _build_cross_device_banner(self, parent_layout: QVBoxLayout) -> None:
         self.cross_device_banner = QFrame()
@@ -2803,11 +2805,7 @@ class SpotiLinuxWindow(QMainWindow):
         self.btn_top_tools.clicked.connect(lambda: self._open_tools_menu(self.btn_top_tools))
         self.btn_toggle_sidebar.clicked.connect(self._toggle_sidebar)
         self.btn_vinyl_mode.clicked.connect(self._open_vinyl_mode)
-        self.vinyl_overlay.play_pause_requested.connect(self.engine.toggle_play_pause)
-        self.vinyl_overlay.prev_requested.connect(self.engine.previous_track)
-        self.vinyl_overlay.next_requested.connect(lambda: self.engine.next_track(auto_triggered=False))
-        self.vinyl_overlay.shuffle_requested.connect(self.toggle_shuffle)
-        self.vinyl_overlay.repeat_requested.connect(self.cycle_repeat_mode)
+        # Las señales de vinyl_overlay se conectan bajo demanda en _ensure_vinyl_overlay()
         self.btn_check_updates.clicked.connect(lambda: self._check_github_updates(manual=True))
         self.btn_connect_gdrive.clicked.connect(self.open_google_drive_dialog)
         self.btn_upload_gdrive.clicked.connect(self.upload_files_to_drive_dialog)
@@ -2932,7 +2930,7 @@ class SpotiLinuxWindow(QMainWindow):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        if hasattr(self, "vinyl_overlay") and self.vinyl_overlay.isVisible():
+        if getattr(self, "vinyl_overlay", None) is not None and self.vinyl_overlay.isVisible():
             self.vinyl_overlay.setGeometry(self.rect())
 
     def _toggle_sidebar(self) -> None:
@@ -2940,24 +2938,34 @@ class SpotiLinuxWindow(QMainWindow):
         if hasattr(self, "sidebar_container"):
             self.sidebar_container.setVisible(not self.sidebar_container.isVisible())
 
+    def _ensure_vinyl_overlay(self) -> VinylStandbyOverlay:
+        if self.vinyl_overlay is None:
+            self.vinyl_overlay = VinylStandbyOverlay(self.base_dir, self)
+            self.vinyl_overlay.setVisible(False)
+            self.vinyl_overlay.play_pause_requested.connect(self.engine.toggle_play_pause)
+            self.vinyl_overlay.prev_requested.connect(self.engine.previous_track)
+            self.vinyl_overlay.next_requested.connect(lambda: self.engine.next_track(auto_triggered=False))
+            self.vinyl_overlay.shuffle_requested.connect(self.toggle_shuffle)
+            self.vinyl_overlay.repeat_requested.connect(self.cycle_repeat_mode)
+        return self.vinyl_overlay
+
     def _open_vinyl_mode(self) -> None:
-        """Abre el tocadiscos giratorio con video de fondo o fondo atmosférico."""
-        if not hasattr(self, "vinyl_overlay"):
-            return
+        """Abre el tocadiscos giratorio (creado bajo demanda con video desactivado por defecto)."""
+        overlay = self._ensure_vinyl_overlay()
         t = self.engine.current_track
         title = t.title if t else "MaoMusic"
         artist = t.artist if t else "Tocadiscos OLED"
         cov = t.cover_path if t else None
         fpath = t.filepath if t else ""
-        self.vinyl_overlay.setGeometry(self.rect())
-        self.vinyl_overlay.update_state(
+        overlay.setGeometry(self.rect())
+        overlay.update_state(
             title, artist, cov, fpath, self.engine.is_playing(),
             track_id=(t.id if t else ""),
             track_video_map=self.store.track_video_map,
         )
-        self.vinyl_overlay.setVisible(True)
-        self.vinyl_overlay.raise_()
-        self.vinyl_overlay.setFocus()
+        overlay.setVisible(True)
+        overlay.raise_()
+        overlay.setFocus()
 
     # ================================================================== #
     #                  GOOGLE DRIVE CLOUD STREAMING                      #
@@ -3414,6 +3422,10 @@ class SpotiLinuxWindow(QMainWindow):
 
     def open_download_queue_panel(self) -> None:
         """Abre o enfoca el panel flotante no bloqueante de la cola de descargas."""
+        try:
+            self.queue_runner.start()
+        except Exception:
+            pass
         if self.download_queue_panel is None:
             self.download_queue_panel = DownloadQueuePanel(
                 queue=self.download_queue,
@@ -3755,6 +3767,9 @@ class SpotiLinuxWindow(QMainWindow):
             )
         )
         for pid, pl in self.store.playlists.items():
+            # Ocultar Playlists en la Nube de la pantalla de Inicio (se consultan en Playlists o Buscador)
+            if pl.is_cloud:
+                continue
             pl_cov_path = getattr(pl, "cover_path", "")
             if not pl_cov_path or not Path(pl_cov_path).exists():
                 from gdrive_sync import get_random_drive_cover_path
@@ -3765,7 +3780,6 @@ class SpotiLinuxWindow(QMainWindow):
                     pl.cover_drive_id = Path(rnd).stem
                     pl.cover_url = f"https://lh3.googleusercontent.com/d/{pl.cover_drive_id}=w600"
                     pl_cov_path = rnd
-                    self.store.save()
 
             if pl_cov_path and Path(pl_cov_path).exists():
                 cov = make_rounded_pixmap(pl_cov_path, 56, 6)
@@ -5093,7 +5107,7 @@ class SpotiLinuxWindow(QMainWindow):
         self.visualizer.set_accent_color(track.dominant_color)
         self.visualizer.set_cover(track.cover_path)
 
-        if hasattr(self, "vinyl_overlay") and self.vinyl_overlay.isVisible():
+        if getattr(self, "vinyl_overlay", None) is not None and self.vinyl_overlay.isVisible():
             self.vinyl_overlay.update_state(
                 title=track.title,
                 artist=track.artist,
@@ -5117,7 +5131,7 @@ class SpotiLinuxWindow(QMainWindow):
         self.hero_banner.btn_play_banner.setText("")
         self.hero_banner.btn_play_banner.setIcon(icons.get_icon(icon_name, "#000000", 22))
 
-        if hasattr(self, "vinyl_overlay") and self.vinyl_overlay.isVisible():
+        if getattr(self, "vinyl_overlay", None) is not None and self.vinyl_overlay.isVisible():
             t = self.engine.current_track
             title = t.title if t else "MaoMusic"
             artist = t.artist if t else "Tocadiscos OLED"
@@ -5141,7 +5155,7 @@ class SpotiLinuxWindow(QMainWindow):
         if dur_ms > 0:
             self.lbl_dur_time.setText(format_duration(dur_ms / 1000.0))
 
-        if hasattr(self, "vinyl_overlay") and self.vinyl_overlay.isVisible():
+        if getattr(self, "vinyl_overlay", None) is not None and self.vinyl_overlay.isVisible():
             self.vinyl_overlay.sync_playback_position(pos_ms / 1000.0, self.engine.is_playing())
         self._broadcast_playback_session(force=False)
 

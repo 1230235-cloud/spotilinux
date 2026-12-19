@@ -259,7 +259,6 @@ public class MediaPlaybackService extends Service implements AudioManager.OnAudi
                 isPrepared = true;
                 mp.setLooping(repeatOne);
                 setupHardwareEqualizer(mp.getAudioSessionId());
-                setupVisualizer(mp.getAudioSessionId());
                 if (requestAudioFocus()) {
                     acquireLocks();
                     mp.start();
@@ -368,11 +367,9 @@ public class MediaPlaybackService extends Service implements AudioManager.OnAudi
         }
     }
 
-    /** Se llama cuando el usuario concede RECORD_AUDIO después de que ya empezó la reproducción. */
+    /** Desactivado intencionalmente al eliminarse las barras de espectro y Maomao en móvil. */
     public void retryVisualizer() {
-        if (audioVisualizer == null && visualizerSessionId >= 0 && mediaPlayer != null && isPrepared) {
-            setupVisualizer(visualizerSessionId);
-        }
+        // Sin captura FFT innecesaria para máximo ahorro de CPU/batería
     }
 
     private void setupHardwareEqualizer(int audioSessionId) {

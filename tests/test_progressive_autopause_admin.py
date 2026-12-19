@@ -109,6 +109,7 @@ class TestProgressiveBootAutoPauseAndAdmin(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             overlay = VinylStandbyOverlay(Path(td))
+            self.assertFalse(overlay.video_enabled)
             vmap = {
                 "gd_track1": {"video_drive_id": "vid_xyz789", "video_name": "official.mp4", "status": "verified"},
                 "gd_track2": {"video_drive_id": "", "video_name": "", "status": "none"},
