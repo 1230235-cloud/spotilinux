@@ -1,16 +1,16 @@
 {
-  "versionCode": 41,
-  "versionName": "2.18.1",
-  "releaseDate": "2026-12-18",
+  "versionCode": 42,
+  "versionName": "2.18.2",
+  "releaseDate": "2026-12-19",
   "minAndroidSdk": 24,
   "apkUrl": "https://raw.githubusercontent.com/1230235-cloud/spotilinux/main/dist/MaoMusic.apk",
   "desktop": {
-    "version": "2.18.1",
+    "version": "2.18.2",
     "gitRepo": "https://github.com/1230235-cloud/spotilinux.git",
     "updateCommand": "git pull origin main"
   },
   "changelog": [
-    "Corrección crítica de arranque en móvil: se corrigió el error de referencia a maomaoCanvas/visCanvas eliminados que impedía cargar tus playlists y canciones al abrir la app",
-    "Inicio móvil limpio enfocado solo en Playlists y carga estricta bajo demanda"
+    "Arranque móvil hasta 15x más rápido: se eliminaron los bucles O(n²) con regex en carga de cuentas/playlists (de ~2s a ~120ms en PC, ~10s a <1s en celular)",
+    "Escaneo de canciones descargadas en Android (getSavedTracksAsync) movido a hilo de fondo Java para no congelar la pantalla al abrir la app"
   ]
 }

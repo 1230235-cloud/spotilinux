@@ -889,6 +889,20 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void getSavedTracksAsync() {
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    String json = "[]";
+                    try {
+                        json = buildSavedTracksJson();
+                    } catch (Throwable ignored) {}
+                    dispatchJs("if(window.onSavedTracksLoaded){window.onSavedTracksLoaded(" + json + ");}");
+                }
+            }).start();
+        }
+
+        @JavascriptInterface
         public String getAppMusicFolderPath() {
             return getAppMusicFolder().getAbsolutePath();
         }

@@ -246,7 +246,23 @@ audio.onended = function() {
   handleTrackPlaybackEnded();
 };
 
+// Memoización: cleanTrackTitle/normalizeFullTitle son funciones puras con ~15 regex cada una y se invocan
+// cientos de miles de veces dentro de bucles anidados durante el arranque. El caché las vuelve O(1).
+const _cleanTitleMemo = new Map();
+const _normTitleMemo = new Map();
+const _TITLE_MEMO_LIMIT = 30000;
+
 function cleanTrackTitle(name) {
+  const memoKey = String(name || "");
+  const hit = _cleanTitleMemo.get(memoKey);
+  if (hit !== undefined) return hit;
+  const result = _cleanTrackTitleUncached(name);
+  if (_cleanTitleMemo.size > _TITLE_MEMO_LIMIT) _cleanTitleMemo.clear();
+  _cleanTitleMemo.set(memoKey, result);
+  return result;
+}
+
+function _cleanTrackTitleUncached(name) {
   let t = String(name || "").trim();
   // 1. Quitar SOLO extensiones de audio reales
   t = t.replace(/\.(mp3|flac|wav|m4a|ogg|opus|aac|webm|mp4)$/i, "");
@@ -278,6 +294,16 @@ function cleanTrackTitle(name) {
 
 function normalizeFullTitle(str) {
   if (!str) return "";
+  const memoKey = String(str);
+  const hit = _normTitleMemo.get(memoKey);
+  if (hit !== undefined) return hit;
+  const result = _normalizeFullTitleUncached(str);
+  if (_normTitleMemo.size > _TITLE_MEMO_LIMIT) _normTitleMemo.clear();
+  _normTitleMemo.set(memoKey, result);
+  return result;
+}
+
+function _normalizeFullTitleUncached(str) {
   let clean = cleanTrackTitle(str);
   if (clean.startsWith("gd_") && clean.includes("__")) {
     clean = clean.substring(clean.indexOf("__") + 2);
@@ -1209,7 +1235,17 @@ function loadPersistentState() {
       const st = JSON.parse(raw);
       if (Array.isArray(st.playlists) && st.playlists.length > 0) playlists = st.playlists;
       if (Array.isArray(st.cloudTracksOnly)) {
-        st.cloudTracksOnly.forEach(ct => {
+        const tById = new Set(tracks.map(x => x.id));
+        const tByDrive = new Set(tracks.map(x => x.driveId).filter(Boolean));
+        const tByNorm = new Set(tracks.map(x => normalizeFullTitle(x.title)).filter(Boolean));
+        const mById = new Set(masterTracksPool.map(x => x.id));
+        const mByDrive = new Set(masterTracksPool.map(x => x.driveId).filter(Boolean));
+        const mByNorm = new Set(masterTracksPool.map(x => normalizeFullTitle(x.title)).filter(Boolean));
+        const newForTracks = [];
+        const newForMaster = [];
+        for (let i = 0; i < st.cloudTracksOnly.length; i++) {
+          const ct = st.cloudTracksOnly[i];
+          if (!ct) continue;
           ct.title = cleanTrackTitle(ct.title);
           if (!ct.driveName && ct.fileName) ct.driveName = ct.fileName;
           if (!ct.fileName && ct.title) ct.fileName = ct.title;
@@ -1217,16 +1253,33 @@ function loadPersistentState() {
             ct.src = `https://drive.usercontent.google.com/download?id=${ct.driveId}&export=download&confirm=t`;
           }
           const normKey = normalizeFullTitle(ct.title);
-          if (!tracks.some(x => x.id === ct.id || (ct.driveId && x.driveId === ct.driveId) || (normKey && normalizeFullTitle(x.title) === normKey))) {
-            tracks.unshift(ct);
+          const inTracks = tById.has(ct.id) || (ct.driveId && tByDrive.has(ct.driveId)) || (normKey && tByNorm.has(normKey));
+          if (!inTracks) {
+            newForTracks.push(ct);
+            tById.add(ct.id);
+            if (ct.driveId) tByDrive.add(ct.driveId);
+            if (normKey) tByNorm.add(normKey);
           }
-          if (!masterTracksPool.some(x => x.id === ct.id || (ct.driveId && x.driveId === ct.driveId) || (normKey && normalizeFullTitle(x.title) === normKey))) {
-            masterTracksPool.unshift(ct);
+          const inMaster = mById.has(ct.id) || (ct.driveId && mByDrive.has(ct.driveId)) || (normKey && mByNorm.has(normKey));
+          if (!inMaster) {
+            newForMaster.push(ct);
+            mById.add(ct.id);
+            if (ct.driveId) mByDrive.add(ct.driveId);
+            if (normKey) mByNorm.add(normKey);
           }
-        });
+        }
+        if (newForTracks.length > 0) {
+          newForTracks.reverse();
+          tracks.unshift(...newForTracks);
+        }
+        if (newForMaster.length > 0) {
+          newForMaster.reverse();
+          masterTracksPool.unshift(...newForMaster);
+        }
       }
       if (Array.isArray(st.likedIds)) {
-        tracks.forEach(t => { if (st.likedIds.includes(t.id)) t.liked = true; });
+        const likedSet = new Set(st.likedIds);
+        tracks.forEach(t => { if (likedSet.has(t.id)) t.liked = true; });
       }
       if (st.userAccount) userAccount = st.userAccount;
       if (st.accountsDb && typeof st.accountsDb === "object") accountsDb = st.accountsDb;
@@ -1309,12 +1362,19 @@ function loadPersistentState() {
     setAppVisualMode(appVisualMode);
   }
 
-  // Cargar canciones ya guardadas en la carpeta SpotiLinuxMusic del celular
-  if (hasNativeAndroid && window.AndroidMedia.getSavedTracks) {
-    try {
-      const savedJson = window.AndroidMedia.getSavedTracks();
-      mergeScannedDeviceTracks(JSON.parse(savedJson));
-    } catch (_e) {}
+  // Cargar canciones guardadas en SpotiLinuxMusic de forma ASÍNCRONA en hilo de fondo (sin congelar el arranque)
+  if (hasNativeAndroid && window.AndroidMedia.getSavedTracksAsync) {
+    setTimeout(() => {
+      try { window.AndroidMedia.getSavedTracksAsync(); } catch (_e) {}
+    }, 80);
+  } else if (hasNativeAndroid && window.AndroidMedia.getSavedTracks) {
+    setTimeout(() => {
+      try {
+        const savedJson = window.AndroidMedia.getSavedTracks();
+        mergeScannedDeviceTracks(JSON.parse(savedJson));
+        renderHomePlaylists();
+      } catch (_e) {}
+    }, 120);
   }
 
   // Verificar sesión en otro dispositivo únicamente si el usuario activó la vinculación multi-dispositivo
@@ -1325,6 +1385,19 @@ function loadPersistentState() {
     startCrossDevicePollingIfNeeded();
   }
 }
+
+window.onSavedTracksLoaded = function(savedList) {
+  try {
+    mergeScannedDeviceTracks(savedList);
+    renderHomePlaylists();
+    const songsPane = document.getElementById("tab-songs");
+    if (songsPane && songsPane.classList.contains("active")) {
+      renderTracks(true);
+    } else {
+      _tracksDomDirty = true;
+    }
+  } catch (_e) {}
+};
 
 /* ---------------- ESCANEO AUTOMÁTICO DE MÚSICA DEL CELULAR Y CARPETA DE LA APP ---------------- */
 function mergeScannedDeviceTracks(savedList) {
@@ -2662,6 +2735,72 @@ function javaHashCode(str) {
   return Math.abs(hash);
 }
 
+/* ---- Índices O(1) para resolver IDs de playlist -> canción (evita escanear toda la biblioteca por cada ID) ---- */
+let _trackIdIndex = null;
+let _trackIdIndexSig = "";
+let _driveTrackIndex = null;
+let _driveTrackIndexRef = null;
+let _driveTrackIndexLen = -1;
+
+function _cachedHash(track, field, hashField) {
+  const v = track[field];
+  if (!v) return "";
+  if (track[hashField + "Src"] !== v) {
+    track[hashField] = "saved_" + javaHashCode(v);
+    track[hashField + "Src"] = v;
+  }
+  return track[hashField];
+}
+
+function getTrackIdIndex() {
+  const sig = tracks.length + ":" + playlistCacheVersion;
+  if (_trackIdIndex && _trackIdIndexSig === sig) return _trackIdIndex;
+  const m = new Map();
+  const add = (k, t) => {
+    if (k === undefined || k === null || k === "") return;
+    const key = String(k);
+    if (!m.has(key)) m.set(key, t); // el primero en el arreglo gana (mismo orden que tracks.find)
+  };
+  for (let i = 0; i < tracks.length; i++) {
+    const t = tracks[i];
+    if (!t) continue;
+    add(t.id, t);
+    add(t.savedId, t);
+    add(t.altId, t);
+    add(t.driveId, t);
+    if (t.driveId) add("gd_" + t.driveId, t);
+    if (typeof t.id === "string" && t.id.startsWith("gd_")) add(t.id.slice(3), t);
+    if (Array.isArray(t.extraIds)) t.extraIds.forEach(x => add(x, t));
+    add(_cachedHash(t, "src", "_srcHash"), t);
+    add(_cachedHash(t, "savedPath", "_savedPathHash"), t);
+    add(_cachedHash(t, "filePath", "_fileHash"), t);
+  }
+  _trackIdIndex = m;
+  _trackIdIndexSig = sig;
+  return m;
+}
+
+function getDriveTrackIndex() {
+  const acc = (userAccount && userAccount.email && accountsDb) ? accountsDb[userAccount.email] : null;
+  const arr = acc && Array.isArray(acc.drive_tracks) ? acc.drive_tracks : null;
+  if (!arr) return null;
+  if (_driveTrackIndex && _driveTrackIndexRef === arr && _driveTrackIndexLen === arr.length) return _driveTrackIndex;
+  const m = new Map();
+  for (const d of arr) {
+    if (!d) continue;
+    if (d.id && !m.has(d.id)) m.set(d.id, d);
+    if (d.file_id) {
+      if (!m.has(d.file_id)) m.set(d.file_id, d);
+      const g = "gd_" + d.file_id;
+      if (!m.has(g)) m.set(g, d);
+    }
+  }
+  _driveTrackIndex = m;
+  _driveTrackIndexRef = arr;
+  _driveTrackIndexLen = arr.length;
+  return m;
+}
+
 function trackMatchesPlaylistId(track, tid) {
   if (!track || !tid) return false;
   if (track.id === tid) return true;
@@ -2683,32 +2822,30 @@ function trackMatchesPlaylistId(track, tid) {
     }
     if (track.src) {
       if (track.src.includes(tid)) return true;
-      if (("saved_" + javaHashCode(track.src)) === tid) return true;
+      if (_cachedHash(track, "src", "_srcHash") === tid) return true;
     }
     if (track.savedPath) {
       if (track.savedPath.includes(tid)) return true;
-      if (("saved_" + javaHashCode(track.savedPath)) === tid) return true;
+      if (_cachedHash(track, "savedPath", "_savedPathHash") === tid) return true;
     }
     if (track.filePath) {
       if (track.filePath.includes(tid)) return true;
-      if (("saved_" + javaHashCode(track.filePath)) === tid) return true;
+      if (_cachedHash(track, "filePath", "_fileHash") === tid) return true;
     }
-    // Cruce de fallback por título normalizado
+    // Cruce de fallback por título normalizado (memoizado)
     if (track.title) {
       const normT = normalizeFullTitle(cleanTrackTitle(track.title));
       if (normT && (normalizeFullTitle(tid) === normT || tid.includes(normT))) return true;
     }
   }
 
-  // Comprobar coincidencia con el catálogo de canciones de la cuenta en Drive
-  if (userAccount && userAccount.email && accountsDb && accountsDb[userAccount.email]) {
-    const acc = accountsDb[userAccount.email];
-    if (acc && Array.isArray(acc.drive_tracks)) {
-      const dt = acc.drive_tracks.find(d => d.id === tid || d.file_id === tid || ("gd_" + d.file_id) === tid);
-      if (dt && dt.title && track.title) {
-        if (normalizeFullTitle(cleanTrackTitle(dt.title)) === normalizeFullTitle(cleanTrackTitle(track.title))) {
-          return true;
-        }
+  // Comprobar coincidencia con el catálogo de canciones de la cuenta en Drive (índice O(1))
+  const dIdx = getDriveTrackIndex();
+  if (dIdx) {
+    const dt = dIdx.get(tid);
+    if (dt && dt.title && track.title) {
+      if (normalizeFullTitle(cleanTrackTitle(dt.title)) === normalizeFullTitle(cleanTrackTitle(track.title))) {
+        return true;
       }
     }
   }
@@ -2718,19 +2855,32 @@ function trackMatchesPlaylistId(track, tid) {
 
 function findTrackByPlaylistId(tid) {
   if (!tid) return null;
-  // 1. Coincidencia directa en tracks de la biblioteca
+  // 0. Camino rápido O(1) por índice de identificadores
+  const idx = getTrackIdIndex();
+  let fast = idx.get(String(tid));
+  if (!fast && typeof tid === "string" && tid.startsWith("gd_")) fast = idx.get(tid.slice(3));
+  if (fast) return fast;
+
+  // 1. Coincidencia completa (respaldo: subcadenas y título normalizado)
   let found = tracks.find(t => trackMatchesPlaylistId(t, tid));
   if (found) return found;
 
   // 2. Si accountsDb tiene metadatos de esta pista, emparejar por título normalizado
   if (accountsDb && typeof accountsDb === "object") {
+    const normIndex = new Map();
     for (const accKey in accountsDb) {
       const acc = accountsDb[accKey];
       if (acc && Array.isArray(acc.drive_tracks)) {
         const dt = acc.drive_tracks.find(d => d.id === tid || d.file_id === tid || ("gd_" + d.file_id) === tid);
         if (dt) {
           const normTitle = normalizeFullTitle(cleanTrackTitle(dt.title));
-          const match = tracks.find(t => normalizeFullTitle(t.title) === normTitle);
+          if (normIndex.size === 0) {
+            for (const t of tracks) {
+              const k = normalizeFullTitle(t.title);
+              if (k && !normIndex.has(k)) normIndex.set(k, t);
+            }
+          }
+          const match = normIndex.get(normTitle);
           if (match) {
             if (!match.extraIds) match.extraIds = [];
             if (!match.extraIds.includes(tid)) match.extraIds.push(tid);
@@ -5670,6 +5820,27 @@ function collectCurrentDriveTracksForAccount() {
 
 function applyAccountRecordToState(acc) {
   if (!acc) return;
+
+  // Índice único (id / driveId / título normalizado) -> evita tracks.find() O(n) por cada canción de la cuenta
+  const byId = new Map();
+  const byDrive = new Map();
+  const byNorm = new Map();
+  const indexTrack = (x) => {
+    if (!x) return;
+    if (x.id !== undefined && !byId.has(x.id)) byId.set(x.id, x);
+    if (x.driveId && !byDrive.has(x.driveId)) byDrive.set(x.driveId, x);
+    const nk = normalizeFullTitle(x.title);
+    if (nk && !byNorm.has(nk)) byNorm.set(nk, x);
+  };
+  tracks.forEach(indexTrack);
+  const findExisting = (cid, fid, normKey) =>
+    byId.get(cid) || byDrive.get(fid) || (normKey ? byNorm.get(normKey) : undefined);
+  const newTracks = [];
+  const addNewTrack = (obj) => {
+    newTracks.push(obj);
+    indexTrack(obj);
+  };
+
   if (Array.isArray(acc.drive_tracks)) {
     acc.drive_tracks.forEach(dt => {
       const fid = dt.file_id || String(dt.id || "").replace(/^gd_/, "");
@@ -5677,20 +5848,16 @@ function applyAccountRecordToState(acc) {
       const cid = "gd_" + fid;
       const cleanTitle = cleanTrackTitle(dt.title || "");
       const normKey = normalizeFullTitle(cleanTitle);
-      const existing = tracks.find(x =>
-        x.id === cid ||
-        x.driveId === fid ||
-        (normKey && normalizeFullTitle(x.title) === normKey)
-      );
+      const existing = findExisting(cid, fid, normKey);
       if (existing) {
-        if (!existing.driveId) existing.driveId = fid;
+        if (!existing.driveId) { existing.driveId = fid; byDrive.set(fid, existing); }
         if (!existing.altId) existing.altId = cid;
         if (dt.id && existing.id !== dt.id) {
           if (!existing.extraIds) existing.extraIds = [];
           if (!existing.extraIds.includes(dt.id)) existing.extraIds.push(dt.id);
         }
       } else {
-        tracks.unshift({
+        addNewTrack({
           id: cid,
           altId: dt.id || cid,
           driveId: fid,
@@ -5720,13 +5887,9 @@ function applyAccountRecordToState(acc) {
         const cid = "gd_" + fid;
         const cleanTitle = cleanTrackTitle(snap.title || "");
         const normKey = normalizeFullTitle(cleanTitle);
-        const existing = tracks.find(x =>
-          x.id === cid ||
-          x.driveId === fid ||
-          (normKey && normalizeFullTitle(x.title) === normKey)
-        );
+        const existing = findExisting(cid, fid, normKey);
         if (!existing) {
-          tracks.unshift({
+          addNewTrack({
             id: cid,
             altId: snap.id || cid,
             driveId: fid,
@@ -5765,6 +5928,11 @@ function applyAccountRecordToState(acc) {
       });
     }
   });
+  // Inserción única al frente (mismo orden final que múltiples unshift: la última agregada queda primera)
+  if (newTracks.length > 0) {
+    newTracks.reverse();
+    tracks.unshift(...newTracks);
+  }
   if (typeof invalidatePlaylistTracksIndex === "function") {
     invalidatePlaylistTracksIndex();
   }
