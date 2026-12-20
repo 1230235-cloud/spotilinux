@@ -1,17 +1,17 @@
 {
-  "versionCode": 43,
-  "versionName": "2.18.3",
+  "versionCode": 44,
+  "versionName": "2.18.4",
   "releaseDate": "2026-12-20",
   "minAndroidSdk": 24,
   "apkUrl": "https://raw.githubusercontent.com/1230235-cloud/spotilinux/main/dist/MaoMusic.apk",
   "desktop": {
-    "version": "2.18.3",
+    "version": "2.18.4",
     "gitRepo": "https://github.com/1230235-cloud/spotilinux.git",
     "updateCommand": "git pull origin main"
   },
   "changelog": [
-    "Nuevo icono y logo oficial de MaoMusic en Android, escritorio y cabecera de la app",
-    "Fondo dinámico en playlists: muestra la imagen de la playlist en reposo y la carátula difuminada de la canción al reproducir",
-    "Desplazamiento lento automático (marquee) para títulos largos en el reproductor y playlists"
+    "Corrección de videos de fondo en Modo Reposo: carga bajo demanda garantizada al entrar al modo vinilo con fallback nativo de Android",
+    "Mejor coincidencia de videos de Drive eliminando prefijos técnicos (cov_/vid_) al comparar nombres de canciones",
+    "Corrección de sincronización del interruptor de video de fondo en el menú lateral"
   ]
 }

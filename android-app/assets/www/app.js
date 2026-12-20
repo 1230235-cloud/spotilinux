@@ -1925,6 +1925,9 @@ function enterVinylStandbyMode() {
   if (!overlay) return;
   overlay.classList.add("active");
   updateVinylStandbyUI();
+  if (sleepVinylVideoEnabled && Object.keys(cloudDriveVideos).length === 0) {
+    ensureDriveVideosLoaded().then(() => updateVinylStandbyVideo());
+  }
   if (hasNativeAndroid && window.AndroidMedia && window.AndroidMedia.setKeepScreenOn) {
     try { window.AndroidMedia.setKeepScreenOn(true); } catch(e){}
   }
@@ -1970,8 +1973,9 @@ function cleanMediaName(str) {
        .replace(/&quot;/g, '"')
        .replace(/&lt;/g, "<")
        .replace(/&gt;/g, ">");
-  // 2. Quitar extensiones multimedia
+  // 2. Quitar extensiones multimedia y prefijos técnicos de Drive (ej. cov_, vid_)
   s = s.replace(/\.(mp3|flac|wav|m4a|ogg|opus|aac|mp4|webm|mkv|avi|mov)$/i, "");
+  s = s.replace(/^\s*(cov|vid|video)_+/i, "");
   // 3. Quitar numeración de pista al inicio (ej. "01 - ", "01. ", "1. ", "01_")
   s = s.replace(/^\s*\d{1,3}\s*[-._–—]\s*/, "");
   // 4. Quitar prefijos y sufijos de páginas de descarga (y2mate, snaptik, yt1s, etc.)
@@ -1997,7 +2001,7 @@ const VIDEO_STOP_WORDS = new Set([
   "que", "por", "para", "con", "sin", "sobre", "tras", "en", "y", "e", "o", "u",
   "the", "a", "an", "and", "or", "of", "in", "on", "at", "to", "for", "with", "from",
   "prod", "by", "ft", "feat", "amv", "mv", "hd", "4k", "1080p", "clip", "visualizer",
-  "extended", "extendida", "completa", "full", "special", "original"
+  "extended", "extendida", "completa", "full", "special", "original", "cov"
 ]);
 
 function extractCoreTokens(str) {
@@ -2006,6 +2010,7 @@ function extractCoreTokens(str) {
     .replace(/&amp;/g, " ")
     .replace(/&#39;/g, " ")
     .replace(/&quot;/g, " ")
+    .replace(/^\s*(cov|vid|video)_+/i, "")
     .replace(/\.(mp3|flac|wav|m4a|ogg|opus|aac|mp4|webm|mkv|avi|mov)$/i, "")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "");
@@ -2050,6 +2055,9 @@ window.onPublicDriveVideosFetched = function(videoList) {
     };
   });
   console.log("🎬 Videos de Google Drive registrados:", Object.keys(cloudDriveVideos).length);
+  if (Object.keys(cloudDriveVideos).length > 0) {
+    _driveVideosLoaded = true;
+  }
   // Asignar miniatura de respaldo para canciones en la nube que aún no están descargadas en este dispositivo (ej. tablet)
   tracks.forEach(t => {
     if (t && !t.cover) {
@@ -2191,20 +2199,44 @@ function findMatchingVideo(track) {
   return bestVideo;
 }
 
+let _driveVideosLoadingPromise = null;
+
 async function ensureDriveVideosLoaded() {
-  if (_driveVideosLoaded || !sleepVinylVideoEnabled) return;
-  _driveVideosLoaded = true;
-  try {
-    const vRes = await fetch(DEFAULT_DRIVE_SERVER_URL + "?action=list_videos");
-    if (vRes.ok) {
-      const vData = await vRes.json();
-      if (vData.files && Array.isArray(vData.files)) {
-        window.onPublicDriveVideosFetched(vData.files);
+  if (!sleepVinylVideoEnabled) return;
+  if (_driveVideosLoaded && Object.keys(cloudDriveVideos).length > 0) return;
+  if (_driveVideosLoadingPromise) return _driveVideosLoadingPromise;
+
+  _driveVideosLoadingPromise = (async () => {
+    let loadedAny = false;
+    try {
+      const vRes = await fetch(DEFAULT_DRIVE_SERVER_URL + "?action=list_videos", { cache: "no-store" });
+      if (vRes.ok) {
+        const vData = await vRes.json();
+        if (vData && Array.isArray(vData.files) && vData.files.length > 0) {
+          window.onPublicDriveVideosFetched(vData.files);
+          loadedAny = Object.keys(cloudDriveVideos).length > 0;
+        }
       }
+    } catch (_ve) {
+      loadedAny = false;
     }
-  } catch (_ve) {
-    _driveVideosLoaded = false;
-  }
+
+    if (loadedAny) {
+      _driveVideosLoaded = true;
+      return;
+    }
+
+    // Fallback nativo en Android (evita bloqueos CORS/redirección de Apps Script en WebView)
+    if (hasNativeAndroid && window.AndroidMedia && window.AndroidMedia.fetchPublicDriveFolder) {
+      try {
+        window.AndroidMedia.fetchPublicDriveFolder(DEFAULT_VIDEOS_FOLDER_ID);
+      } catch (_ne) {}
+    }
+  })().finally(() => {
+    _driveVideosLoadingPromise = null;
+  });
+
+  return _driveVideosLoadingPromise;
 }
 
 function toggleSleepVinylVideoSetting(e) {
@@ -2291,6 +2323,14 @@ function updateVinylStandbyVideo() {
   const t = (activePlaybackQueue && activePlaybackQueue[activeQueueIndex]) || tracks[currentIndex];
   if (!t) {
     stopVinylStandbyVideo();
+    return;
+  }
+
+  // Si aún no se cargó el catálogo de videos en esta sesión, cargarlo bajo demanda ahora
+  if (Object.keys(cloudDriveVideos).length === 0 && !t.videoSrc) {
+    ensureDriveVideosLoaded().then(() => {
+      if (Object.keys(cloudDriveVideos).length > 0) updateVinylStandbyVideo();
+    });
     return;
   }
 
