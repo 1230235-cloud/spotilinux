@@ -32,7 +32,7 @@
   <!-- Cabecera Limpia con Acceso al Menú Unificado -->
   <div class="top-header">
     <div class="logo-box">
-      <div class="logo-dot"></div>
+      <img src="assets/app-logo.png" alt="MaoMusic" class="logo-img" />
       <div class="logo-title">MaoMusic</div>
     </div>
     <button class="top-menu-btn" onclick="toggleSideMenu()" id="btnTopMenu" title="Menú y Cuenta">
@@ -758,7 +758,12 @@
 
   <!-- MODAL: DETALLE Y BUSCADOR DE CANCIONES POR PLAYLIST -->
   <div id="playlistDetailModal" class="modal-backdrop">
-    <div class="modal-card" style="max-width:440px; max-height:88vh; display:flex; flex-direction:column; padding:16px;">
+    <div class="modal-card pl-detail-card" style="max-width:440px; max-height:88vh; display:flex; flex-direction:column; padding:16px;">
+      <div id="plDetailBgLayer" class="pl-dynamic-bg" aria-hidden="true">
+        <div class="pl-dynamic-bg-img" id="plDetailBgImg"></div>
+        <div class="pl-dynamic-bg-scrim"></div>
+      </div>
+      <div class="pl-detail-content" style="position:relative; z-index:1; display:flex; flex-direction:column; flex:1; min-height:0; overflow:hidden;">
       <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px;">
         <div style="display:flex; align-items:center; gap:10px; overflow:hidden;">
           <div id="plDetailCover" style="width:44px; height:44px; border-radius:12px; background:linear-gradient(135deg, #1db954, #121218); display:flex; align-items:center; justify-content:center; font-size:22px; flex-shrink:0; color:#fff; box-shadow:0 4px 14px rgba(0,0,0,0.4);">🎵</div>
@@ -813,7 +818,8 @@
       </div>
 
       <!-- Lista scrolleable de canciones de la playlist filtradas -->
-      <div id="plDetailTrackList" class="track-list" style="flex:1; overflow-y:auto; max-height:48vh; border:1px solid rgba(255,255,255,0.08); border-radius:10px; padding:4px;"></div>
+      <div id="plDetailTrackList" class="track-list" style="flex:1; overflow-y:auto; max-height:48vh; border:1px solid rgba(255,255,255,0.12); border-radius:10px; padding:4px; background:rgba(10,12,16,0.38);"></div>
+      </div>
     </div>
   </div>
 
@@ -1096,6 +1102,10 @@
 
   <!-- REPRODUCTOR DE PANTALLA COMPLETA LIMPIO (CARÁTULA + METADATOS + PLAYLIST) -->
   <div id="fullPlayerView" class="full-player-overlay">
+    <div id="fpBgLayer" class="fp-dynamic-bg" aria-hidden="true">
+      <div class="fp-dynamic-bg-img" id="fpBgImg"></div>
+      <div class="fp-dynamic-bg-scrim"></div>
+    </div>
     <!-- Barra superior de cabecera -->
     <div class="fp-header">
       <button class="fp-icon-btn" onclick="closeFullPlayer()" title="Minimizar">

@@ -1032,6 +1032,7 @@ function updatePlaylistDetailCoverUI(pl) {
     coverEl.style.background = "linear-gradient(135deg, #1db954, #121218)";
     coverEl.innerHTML = `<span style="color:#fff; font-size:20px;">🎵</span>`;
   }
+  updatePlaylistAndPlayerBackdrops();
 }
 
 /* ========================================================================= */
@@ -3168,12 +3169,115 @@ function extractId3Cover(file) {
   });
 }
 
+function applySlowMarquee(el, rawText, forceMeasure = false) {
+  if (!el) return;
+  const text = String(rawText || "");
+  if (!forceMeasure && el.dataset.marqueeText === text) return;
+  el.dataset.marqueeText = text;
+  el.classList.remove("marquee-active");
+  el.style.removeProperty("--marquee-shift");
+  el.style.removeProperty("--marquee-duration");
+  el.textContent = text;
+
+  requestAnimationFrame(() => {
+    if (!el || el.dataset.marqueeText !== text) return;
+    const clientW = el.clientWidth;
+    const scrollW = el.scrollWidth;
+    if (clientW <= 0 || scrollW <= clientW + 6) return;
+
+    const overflow = scrollW - clientW + 18;
+    const durationSec = Math.max(9, Math.min(30, Math.round(overflow / 18) + 4));
+    el.style.setProperty("--marquee-shift", `-${overflow}px`);
+    el.style.setProperty("--marquee-duration", `${durationSec}s`);
+
+    const span = document.createElement("span");
+    span.className = "marquee-inner";
+    span.textContent = text;
+    el.textContent = "";
+    el.appendChild(span);
+    el.classList.add("marquee-active");
+  });
+}
+
+function recheckVisibleMarquees() {
+  ["nowTitle", "fpTitle", "plDetailTitle"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const txt = el.dataset.marqueeText || el.textContent || "";
+    if (txt) applySlowMarquee(el, txt, true);
+  });
+}
+
+function _setDynamicBackdropLayer(layerId, imgId, url, blurred) {
+  const layer = document.getElementById(layerId);
+  const imgEl = document.getElementById(imgId);
+  if (!layer || !imgEl) return;
+
+  if (url) {
+    const safeUrl = String(url).replace(/"/g, '\\"');
+    if (imgEl.dataset.bgUrl !== safeUrl) {
+      imgEl.style.backgroundImage = `url("${safeUrl}")`;
+      imgEl.dataset.bgUrl = safeUrl;
+    }
+    layer.classList.add("has-art");
+    layer.classList.toggle("is-playing-blur", Boolean(blurred));
+  } else {
+    imgEl.style.backgroundImage = "none";
+    imgEl.dataset.bgUrl = "";
+    layer.classList.remove("has-art", "is-playing-blur");
+  }
+}
+
+function updatePlaylistAndPlayerBackdrops() {
+  const currentTrack = (activePlaybackQueue && activePlaybackQueue[activeQueueIndex]) || tracks[currentIndex];
+  const trackCover = currentTrack ? getTrackCoverUrl(currentTrack) : "";
+
+  // 1. Playlist Detail Modal backdrop
+  const plModal = document.getElementById("playlistDetailModal");
+  if (plModal && (currentDetailPlaylistId || plModal.classList.contains("open"))) {
+    const pl = playlists.find((p) => p.id === currentDetailPlaylistId);
+    const plCover = pl ? getPlaylistCoverUrl(pl) : "";
+    if (isPlaying && currentTrack) {
+      const art = trackCover || plCover;
+      _setDynamicBackdropLayer("plDetailBgLayer", "plDetailBgImg", art, Boolean(art));
+    } else {
+      _setDynamicBackdropLayer("plDetailBgLayer", "plDetailBgImg", plCover, false);
+    }
+  }
+
+  // 2. Full-Screen Player / Active Playlist backdrop
+  const fpOverlay = document.getElementById("fullPlayerView");
+  if (fpOverlay) {
+    let activePl = null;
+    if (currentDetailPlaylistId) {
+      activePl = playlists.find((p) => p.id === currentDetailPlaylistId) || null;
+    }
+    if (!activePl && selectedPlaylistId) {
+      activePl = playlists.find((p) => p.id === selectedPlaylistId) || null;
+    }
+    if (!activePl && currentTrack) {
+      const plName = getTrackPlaylistName(currentTrack);
+      if (plName && plName !== "Biblioteca") {
+        activePl = playlists.find((p) => p.name === plName) || null;
+      }
+    }
+    const fpPlCover = activePl ? getPlaylistCoverUrl(activePl) : "";
+    if (isPlaying && currentTrack) {
+      const art = trackCover || fpPlCover;
+      _setDynamicBackdropLayer("fpBgLayer", "fpBgImg", art, Boolean(art));
+    } else {
+      const idleArt = fpPlCover || trackCover;
+      _setDynamicBackdropLayer("fpBgLayer", "fpBgImg", idleArt, !fpPlCover && Boolean(trackCover));
+    }
+  }
+}
+
 function updatePlayerUI() {
   const t = (activePlaybackQueue && activePlaybackQueue[activeQueueIndex]) || tracks[currentIndex];
   if (t) {
     const badge = t.cloud ? (t.downloaded ? " ✔" : " ☁️") : "";
     const titleEl = document.getElementById("nowTitle");
-    if (titleEl) titleEl.textContent = (t.title || "Canción") + badge;
+    if (titleEl) applySlowMarquee(titleEl, (t.title || "Canción") + badge);
     const artEl = document.getElementById("nowArtist");
     if (artEl) artEl.textContent = t.artist || "Artista";
     const plName = getTrackPlaylistName(t);
@@ -3207,6 +3311,7 @@ function updatePlayerUI() {
   // Actualización instantánea sin reconstruir el árbol DOM entero (tasa de refresco ultra fluida)
   highlightPlayingTracks();
   updateFullPlayerUI();
+  updatePlaylistAndPlayerBackdrops();
   updateVinylStandbyUI();
 }
 
@@ -3314,7 +3419,9 @@ function openFullPlayer() {
   const overlay = document.getElementById("fullPlayerView");
   if (overlay) overlay.classList.add("open");
   updateFullPlayerUI();
+  updatePlaylistAndPlayerBackdrops();
   renderFullPlayerPlaylist();
+  requestAnimationFrame(() => recheckVisibleMarquees());
 }
 
 function closeFullPlayer() {
@@ -3375,7 +3482,7 @@ function updateFullPlayerUI() {
   }
 
   const fpTitle = document.getElementById("fpTitle");
-  if (fpTitle) fpTitle.textContent = t.title;
+  if (fpTitle) applySlowMarquee(fpTitle, t.title || "MaoMusic");
 
   const fpArtist = document.getElementById("fpArtist");
   if (fpArtist) fpArtist.textContent = `${t.artist} • ${t.album || t.genre || 'Música'}`;
@@ -3444,6 +3551,7 @@ function updateFullPlayerUI() {
   if (fullPlayerTab === "playlist") {
     renderFullPlayerPlaylist();
   }
+  updatePlaylistAndPlayerBackdrops();
 }
 
 function renderFullPlayerPlaylist() {
@@ -4837,7 +4945,7 @@ function openPlaylistDetailModal(plId) {
   updatePlaylistFilterButtonUI();
 
   if (plId === "pl_liked") {
-    if (titleEl) titleEl.textContent = "Canciones Favoritas ♥";
+    if (titleEl) applySlowMarquee(titleEl, "Canciones Favoritas ♥");
     if (coverEl) {
       coverEl.style.backgroundImage = "none";
       coverEl.style.background = "linear-gradient(135deg, #4b1764, #1b0a2a)";
@@ -4847,7 +4955,7 @@ function openPlaylistDetailModal(plId) {
     if (btnAdd) btnAdd.style.display = "none";
     if (btnCov) btnCov.style.display = "none";
   } else if (plId === "pl_cloud") {
-    if (titleEl) titleEl.textContent = "Google Drive ☁️";
+    if (titleEl) applySlowMarquee(titleEl, "Google Drive ☁️");
     if (coverEl) {
       coverEl.style.backgroundImage = "none";
       coverEl.style.background = "linear-gradient(135deg, #0f4b36, #091a13)";
@@ -4858,7 +4966,7 @@ function openPlaylistDetailModal(plId) {
     if (btnCov) btnCov.style.display = "none";
   } else {
     const pl = playlists.find(p => p.id === plId);
-    if (titleEl) titleEl.textContent = pl ? pl.name : "Playlist";
+    if (titleEl) applySlowMarquee(titleEl, pl ? pl.name : "Playlist");
     updatePlaylistDetailCoverUI(pl);
     if (btnDel) btnDel.style.display = "inline-block";
     if (btnAdd) btnAdd.style.display = "inline-block";
@@ -4867,6 +4975,8 @@ function openPlaylistDetailModal(plId) {
 
   renderDetailPlaylistTracks("");
   modal.classList.add("open");
+  updatePlaylistAndPlayerBackdrops();
+  requestAnimationFrame(() => recheckVisibleMarquees());
 }
 
 function closePlaylistDetailModal() {

@@ -2478,3 +2478,106 @@
     color: #a6a6b4;
     margin-top: 1px;
   }
+
+  /* ========================================================================= */
+  /* APP LOGO ICON, DYNAMIC PLAYLIST BACKDROP & SLOW TITLE MARQUEE             */
+  /* ========================================================================= */
+  .logo-img {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    object-fit: cover;
+    border: 1.5px solid rgba(30, 215, 96, 0.72);
+    box-shadow: 0 0 10px rgba(30, 215, 96, 0.35);
+    flex-shrink: 0;
+  }
+
+  .pl-detail-card {
+    position: relative;
+    overflow: hidden;
+  }
+  .pl-dynamic-bg,
+  .fp-dynamic-bg {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    overflow: hidden;
+    border-radius: inherit;
+    opacity: 0;
+    transition: opacity 0.45s ease;
+  }
+  .pl-dynamic-bg.has-art,
+  .fp-dynamic-bg.has-art {
+    opacity: 1;
+  }
+  .pl-dynamic-bg-img,
+  .fp-dynamic-bg-img {
+    position: absolute;
+    inset: 0;
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
+    transform: scale(1.02);
+    filter: brightness(0.76) saturate(1.08);
+    transition: filter 0.45s ease, transform 0.45s ease, background-image 0.35s ease;
+    will-change: transform, filter;
+  }
+  .pl-dynamic-bg.is-playing-blur .pl-dynamic-bg-img,
+  .fp-dynamic-bg.is-playing-blur .fp-dynamic-bg-img {
+    transform: scale(1.14);
+    filter: blur(14px) brightness(0.68) saturate(1.25);
+  }
+  .pl-dynamic-bg-scrim {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      180deg,
+      rgba(10, 12, 16, 0.46) 0%,
+      rgba(10, 12, 16, 0.68) 48%,
+      rgba(8, 10, 14, 0.9) 100%
+    );
+  }
+  .fp-dynamic-bg-scrim {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      180deg,
+      rgba(10, 14, 14, 0.52) 0%,
+      rgba(10, 12, 16, 0.72) 52%,
+      rgba(7, 8, 10, 0.92) 100%
+    );
+  }
+  .full-player-overlay > .fp-header,
+  .full-player-overlay > .fp-scroll-body,
+  .full-player-overlay > .fp-bottom-controls-bar {
+    position: relative;
+    z-index: 1;
+  }
+
+  /* Slow horizontal marquee for long titles */
+  .marquee-active {
+    overflow: hidden !important;
+    text-overflow: clip !important;
+    white-space: nowrap !important;
+    mask-image: linear-gradient(90deg, transparent 0%, #000 4%, #000 94%, transparent 100%);
+    -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 4%, #000 94%, transparent 100%);
+  }
+  .marquee-active > .marquee-inner {
+    display: inline-block;
+    white-space: nowrap;
+    padding-right: 28px;
+    will-change: transform;
+    animation: slowTitleMarquee var(--marquee-duration, 12s) linear infinite;
+  }
+  @keyframes slowTitleMarquee {
+    0%, 16% {
+      transform: translateX(0);
+    }
+    76%, 92% {
+      transform: translateX(var(--marquee-shift, -40%));
+    }
+    100% {
+      transform: translateX(0);
+    }
+  }
